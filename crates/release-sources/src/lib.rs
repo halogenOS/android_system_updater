@@ -1,0 +1,33 @@
+// SPDX-FileCopyrightText: The halogenOS Project
+// SPDX-License-Identifier: GPL-3.0-only
+//! The places from which updaterd fetches releases and the payload pieces of each release: the
+//! releases of a GitHub repository, the files published with them, the git repositories and
+//! the stock firmware used by a release.
+
+#![forbid(unsafe_code)]
+
+mod address;
+mod assets;
+mod connector;
+mod difference;
+mod git_blobs;
+mod github;
+mod host;
+mod http_host;
+mod stock;
+#[cfg(test)]
+mod testing;
+mod tls;
+mod transfer;
+mod trust;
+
+pub use address::{AddressError, RedactedAddress};
+pub use assets::ReleaseAssets;
+pub use difference::{Difference, HostDifference, HostDifferenceKind};
+pub use git_blobs::GitBlobs;
+pub use github::{GithubReleases, PageCache};
+pub use host::{Host, HostRequest, HostResponse};
+pub use http_host::HttpHost;
+pub use stock::{MissingRange, StockArchives, StockProblem};
+pub use transfer::HostProblem;
+pub use trust::{TlsSetupFailure, TrustRoots, TrustRootsFailure};

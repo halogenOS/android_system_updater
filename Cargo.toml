@@ -21,25 +21,35 @@ hyper = { version = "=1.8.1", features = ["client", "http1", "server"] }
 hyper-util = { version = "=0.1.20", features = ["client-legacy", "http1", "tokio"] }
 libc = "=0.2.191"
 log = "=0.4.29"
+openssl = "=0.10.64"
 prost = { version = "=0.14.6", default-features = false, features = ["derive", "std"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.146"
+sevenz-rust2 = { version = "=0.25.0", default-features = false }
 subtle = "=2.6.1"
 tempfile = "=3.23.0"
 tokio = { version = "=1.50.0", features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tower-service = "=0.3.3"
+url = "=2.5.8"
 zip = { version = "=9.2.0", default-features = false, features = ["deflate"] }
 
 byte-file = { path = "../../build/dist-package/crates/byte-file" }
 byte-io = { path = "../../build/dist-package/crates/byte-io" }
 fs-read = { path = "../../build/dist-package/crates/fs-read" }
+image-archive = { path = "../../build/dist-package/crates/image-archive" }
 image-build = { path = "../../build/dist-package/crates/image-build" }
 ota-package = { path = "../../build/dist-package/crates/ota-package" }
 release = { path = "../../build/dist-package/crates/release" }
 sha256 = { path = "../../build/dist-package/crates/sha256" }
 sparse-image = { path = "../../build/dist-package/crates/sparse-image" }
+stock-package = { path = "../../build/dist-package/crates/stock-package" }
+transfer-retry = { path = "../../build/dist-package/crates/transfer-retry" }
 update-metadata = { path = "../../build/dist-package/crates/update-metadata" }
 zip-records = { path = "../../build/dist-package/crates/zip-records" }
 
 byte-range = { path = "crates/byte-range" }
 payload-server = { path = "crates/payload-server" }
+release-sources = { path = "crates/release-sources" }
 running-build = { path = "crates/running-build" }
 update-core = { path = "crates/update-core" }
 

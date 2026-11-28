@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: The halogenOS Project
+# SPDX-License-Identifier: GPL-3.0-only
+[package]
+name = "release-sources"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+byte-file.workspace = true
+byte-io.workspace = true
+byte-range.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+futures.workspace = true
+getrandom = { workspace = true, features = ["std"] }
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+image-archive.workspace = true
+log.workspace = true
+openssl.workspace = true
+release.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha256.workspace = true
+stock-package.workspace = true
+tokio.workspace = true
+tower-service.workspace = true
+transfer-retry.workspace = true
+update-core.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+sevenz-rust2 = { workspace = true, features = ["compress"] }
+stock-package = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+update-core = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true
