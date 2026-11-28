@@ -1,0 +1,185 @@
+// SPDX-FileCopyrightText: The halogenOS Project
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::cmp::Reverse;
+use std::error::Error;
+use std::fmt;
+
+use release::ReleaseTag;
+
+use crate::offered::OfferedRelease;
+use crate::verdict::read_release;
+use crate::{
+    Channel, FeedBound, FeedFailure, InvalidRelease, NotOffered, PartitionTimeError,
+    PublishedRelease, Reading, ReleaseFeed, RunningBuild,
+};
+
+/// A published release with what updaterd read of its manifest.
+#[derive(Debug)]
+pub struct JudgedRelease {
+    /// The release as the feed publishes it.
+    pub published: PublishedRelease,
+    /// What updaterd read of its manifest.
+    pub reading: Reading,
+}
+
+/// The releases in a channel for the running device, newest first, as a check reads them. The
+/// walk stops at the first release that is offered or not newer than the running build.
+#[derive(Debug)]
+pub struct CheckOutcome {
+    /// The releases read, newest first.
+    pub judged: Vec<JudgedRelease>,
+}
+
+impl CheckOutcome {
+    /// The newest release in the channel for the device, offered or not.
+    #[must_use]
+    pub fn newest(&self) -> Option<&JudgedRelease> {
+        self.judged.first()
+    }
+
+    /// The release offered to the running build, none when the walk did not find one.
+    #[must_use]
+    pub fn offered(&self) -> Option<&JudgedRelease> {
+        self.judged
+            .iter()
+            .find(|judged| judged.reading.is_offered())
+    }
+}
+
+/// Why a check could not read and judge the releases in a feed.
+#[derive(Debug)]
+pub enum ReadFailure<P, D> {
+    /// The feed could not list the published releases or send a manifest.
+    Feed(FeedFailure<P, D>),
+    /// The build time of a running partition cannot be read, so releases cannot be judged.
+    RunningPartition(PartitionTimeError),
+}
+
+impl<P, D> fmt::Display for ReadFailure<P, D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Feed(_) => "the releases in the feed cannot be read",
+            Self::RunningPartition(_) => "the running build cannot be compared with a release",
+        })
+    }
+}
+
+impl<P: Error + 'static, D: Error + 'static> Error for ReadFailure<P, D> {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Feed(source) => Some(source),
+            Self::RunningPartition(source) => Some(source),
+        }
+    }
+}
+
+/// Walks the releases in `channel` for the device of `running`, newest first, and reads each
+/// manifest until one is offered or one is not newer than `running`.
+///
+/// # Errors
+///
+/// Fails when the feed cannot list the published releases or send a manifest, and when the
+/// running build cannot be compared with a release. A manifest longer than the feed reads is not
+/// a failure of the check: that release is invalid.
+pub async fn check<P, D>(
+    feed: &dyn ReleaseFeed<P, D>,
+    channel: Channel,
+    running: &RunningBuild,
+) -> Result<CheckOutcome, ReadFailure<P, D>> {
+    let mut candidates: Vec<_> = feed
+        .read_published_since(FeedBound::PublishedAfter(running.built_at))
+        .await
+        .map_err(ReadFailure::Feed)?
+        .into_iter()
+        .filter(|release| release.device == running.device && channel.accepts(release.tag.kind))
+        .collect();
+    candidates.sort_by_key(|release| Reverse(release.tag));
+    let mut judged = Vec::new();
+    for published in candidates {
+        let reading = judge_published_release(feed, running, &published).await?;
+        let ends_walk = reading.ends_check_walk();
+        judged.push(JudgedRelease { published, reading });
+        if ends_walk {
+            break;
+        }
+    }
+    Ok(CheckOutcome { judged })
+}
+
+async fn judge_published_release<P, D>(
+    feed: &dyn ReleaseFeed<P, D>,
+    running: &RunningBuild,
+    published: &PublishedRelease,
+) -> Result<Reading, ReadFailure<P, D>> {
+    match feed.read_manifest(published).await {
+        Ok(text) => read_release(running, published, &text).map_err(ReadFailure::RunningPartition),
+        Err(FeedFailure::TooLarge { size, limit }) => Ok(Reading::NotOffered(NotOffered::Invalid(
+            InvalidRelease::TooLarge { size, limit },
+        ))),
+        Err(failure) => Err(ReadFailure::Feed(failure)),
+    }
+}
+
+/// Why the payload of the requested release is not opened.
+#[derive(Debug)]
+pub enum OpenRefusal<P, D> {
+    /// The release cannot be read and judged.
+    Read(ReadFailure<P, D>),
+    /// The feed does not publish a release with that tag for the running device.
+    NotPublished,
+    /// The release is read, but it is not offered to the running build.
+    NotOffered(NotOffered),
+}
+
+impl<P, D> fmt::Display for OpenRefusal<P, D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Read(_) => "the release cannot be read",
+            Self::NotPublished => "the feed does not publish such a release for the device",
+            Self::NotOffered(_) => "the release is not offered to the running build",
+        })
+    }
+}
+
+impl<P: Error + 'static, D: Error + 'static> Error for OpenRefusal<P, D> {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Read(source) => Some(source),
+            Self::NotOffered(NotOffered::Invalid(source)) => Some(source),
+            Self::NotPublished
+            | Self::NotOffered(NotOffered::Read { .. } | NotOffered::NewerFormat { .. }) => None,
+        }
+    }
+}
+
+/// The release `tag` for the device of `running`, read again and judged, when it is offered.
+///
+/// # Errors
+///
+/// Fails when the release cannot be read and judged, when the feed does not publish such a release,
+/// or when the release is not offered.
+pub async fn read_offered_release<P, D>(
+    feed: &dyn ReleaseFeed<P, D>,
+    running: &RunningBuild,
+    tag: ReleaseTag,
+) -> Result<OfferedRelease, OpenRefusal<P, D>> {
+    let published = feed
+        .read_published_since(FeedBound::TagFrom(tag))
+        .await
+        .map_err(|failure| OpenRefusal::Read(ReadFailure::Feed(failure)))?
+        .into_iter()
+        .find(|release| release.tag == tag && release.device == running.device)
+        .ok_or(OpenRefusal::NotPublished)?;
+    match judge_published_release(feed, running, &published)
+        .await
+        .map_err(OpenRefusal::Read)?
+    {
+        Reading::Offered { release, .. } => Ok(release),
+        Reading::NotOffered(not_offered) => Err(OpenRefusal::NotOffered(not_offered)),
+    }
+}
+
+#[cfg(test)]
+#[path = "check/tests.rs"]
+mod tests;

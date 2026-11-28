@@ -1,0 +1,5 @@
+{
+  "workspace": true,
+  "run_cargo": false,
+  "tests": false
+}

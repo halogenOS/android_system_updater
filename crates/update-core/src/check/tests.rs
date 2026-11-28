@@ -1,0 +1,251 @@
+// SPDX-FileCopyrightText: The halogenOS Project
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::sync::Mutex;
+
+use chrono::{DateTime, Datelike};
+use futures::executor::block_on;
+use futures::future::BoxFuture;
+use release::{BuildKind, ReleaseTag};
+use sha256::Sha256Digest;
+
+use super::*;
+use crate::Verdict;
+use crate::fake_build::DEVICE;
+use crate::testing::{BUILT_AT, build_running_build, build_test_release};
+
+const OTHER_KEY: &str = "-----BEGIN CERTIFICATE-----\nCQkJ\n-----END CERTIFICATE-----\n";
+
+enum Manifest {
+    Text(String),
+    TooLarge,
+}
+
+struct TestFeed {
+    releases: Vec<(PublishedRelease, Manifest)>,
+    read: Mutex<Vec<ReleaseTag>>,
+}
+
+impl ReleaseFeed<(), ()> for TestFeed {
+    fn read_published_since(
+        &self,
+        bound: FeedBound,
+    ) -> BoxFuture<'_, Result<Vec<PublishedRelease>, FeedFailure<(), ()>>> {
+        Box::pin(async move {
+            Ok(self
+                .releases
+                .iter()
+                .rev()
+                .map(|(published, _)| published.clone())
+                .filter(|published| !bound.is_passed_by(published))
+                .collect())
+        })
+    }
+
+    fn read_manifest<'a>(
+        &'a self,
+        release: &'a PublishedRelease,
+    ) -> BoxFuture<'a, Result<String, FeedFailure<(), ()>>> {
+        Box::pin(async move {
+            self.read.lock().unwrap().push(release.tag);
+            let (_, manifest) = self
+                .releases
+                .iter()
+                .find(|(published, _)| published.tag == release.tag)
+                .unwrap();
+            match manifest {
+                Manifest::Text(text) => Ok(text.clone()),
+                Manifest::TooLarge => Err(FeedFailure::TooLarge { size: 9, limit: 8 }),
+            }
+        })
+    }
+}
+
+fn build_published_release(day: u32, kind: BuildKind, device: &str) -> PublishedRelease {
+    PublishedRelease {
+        tag: format!("202701{day:02}.1200.1-{kind}").parse().unwrap(),
+        device: device.parse().unwrap(),
+        published_at: DateTime::from_timestamp(
+            i64::try_from(BUILT_AT).unwrap() + i64::from(day) * 3600,
+            0,
+        )
+        .unwrap(),
+        notes: String::new(),
+        manifest_sha256: Sha256Digest::of(b"the manifest"),
+    }
+}
+
+fn build_feed(releases: Vec<(PublishedRelease, Manifest)>) -> TestFeed {
+    TestFeed {
+        releases,
+        read: Mutex::new(Vec::new()),
+    }
+}
+
+struct Manifests {
+    offered: String,
+    other_key: String,
+    not_newer: String,
+}
+
+fn build_manifests() -> Manifests {
+    let test = build_test_release();
+    Manifests {
+        offered: test.build_json(),
+        other_key: test
+            .build_changed_release(|parts| {
+                parts.package.facts.ota_certificate = OTHER_KEY.parse().unwrap();
+            })
+            .to_json()
+            .unwrap(),
+        not_newer: test
+            .build_changed_release(|parts| {
+                parts.package.facts.build.timestamp = (BUILT_AT - 1).try_into().unwrap();
+            })
+            .to_json()
+            .unwrap(),
+    }
+}
+
+fn read_days(outcome: &CheckOutcome) -> Vec<u32> {
+    outcome
+        .judged
+        .iter()
+        .map(|judged| judged.published.tag.built_at.day())
+        .collect()
+}
+
+fn read_day(judged: Option<&JudgedRelease>) -> u32 {
+    judged.unwrap().published.tag.built_at.day()
+}
+
+#[test]
+fn the_walk_passes_a_newest_release_that_is_not_offered_and_offers_the_next() {
+    let manifests = build_manifests();
+    let feed = build_feed(vec![
+        (
+            build_published_release(10, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.offered),
+        ),
+        (
+            build_published_release(12, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.other_key),
+        ),
+    ]);
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    assert_eq!(read_days(&outcome), [12, 10]);
+    assert_eq!(read_day(outcome.newest()), 12);
+    assert_eq!(read_day(outcome.offered()), 10);
+}
+
+#[test]
+fn the_walk_ends_at_a_release_that_is_not_newer_than_the_running_build() {
+    let manifests = build_manifests();
+    let feed = build_feed(vec![
+        (
+            build_published_release(8, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.offered),
+        ),
+        (
+            build_published_release(10, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.not_newer),
+        ),
+        (
+            build_published_release(12, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.other_key),
+        ),
+    ]);
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    assert_eq!(read_days(&outcome), [12, 10]);
+    assert!(outcome.offered().is_none());
+    let read: Vec<_> = feed
+        .read
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|tag| tag.built_at.day())
+        .collect();
+    assert_eq!(read, [12, 10]);
+}
+
+#[test]
+fn releases_of_other_channels_and_other_devices_are_not_read() {
+    let manifests = build_manifests();
+    let feed = build_feed(vec![
+        (
+            build_published_release(10, BuildKind::Release, DEVICE),
+            Manifest::Text(manifests.offered.clone()),
+        ),
+        (
+            build_published_release(12, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.offered.clone()),
+        ),
+        (
+            build_published_release(14, BuildKind::Release, "otherdevice"),
+            Manifest::Text(manifests.offered),
+        ),
+    ]);
+    let outcome = block_on(check(&feed, Channel::Release, &build_running_build())).unwrap();
+    assert_eq!(read_days(&outcome), [10]);
+    assert_eq!(read_day(outcome.offered()), 10);
+}
+
+#[test]
+fn a_manifest_too_large_to_read_makes_its_release_invalid_and_the_walk_goes_on() {
+    let manifests = build_manifests();
+    let feed = build_feed(vec![
+        (
+            build_published_release(10, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.offered),
+        ),
+        (
+            build_published_release(12, BuildKind::Test, DEVICE),
+            Manifest::TooLarge,
+        ),
+    ]);
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    assert!(matches!(
+        outcome.newest().unwrap().reading,
+        Reading::NotOffered(NotOffered::Invalid(InvalidRelease::TooLarge {
+            size: 9,
+            limit: 8
+        }))
+    ));
+    assert_eq!(read_day(outcome.offered()), 10);
+}
+
+#[test]
+fn a_channel_without_releases_for_the_device_has_no_newest_release() {
+    let outcome = block_on(check(
+        &build_feed(Vec::new()),
+        Channel::Test,
+        &build_running_build(),
+    ))
+    .unwrap();
+    assert!(outcome.newest().is_none());
+}
+
+#[test]
+fn the_payload_of_an_offered_release_opens_and_of_another_is_refused() {
+    let manifests = build_manifests();
+    let offered = build_published_release(10, BuildKind::Test, DEVICE);
+    let other_key = build_published_release(12, BuildKind::Test, DEVICE);
+    let feed = build_feed(vec![
+        (offered.clone(), Manifest::Text(manifests.offered)),
+        (other_key.clone(), Manifest::Text(manifests.other_key)),
+    ]);
+    let running = build_running_build();
+    assert!(block_on(read_offered_release(&feed, &running, offered.tag)).is_ok());
+    assert!(matches!(
+        block_on(read_offered_release(&feed, &running, other_key.tag)),
+        Err(OpenRefusal::NotOffered(NotOffered::Read {
+            verdict: Verdict::OtherKey,
+            ..
+        }))
+    ));
+    let unknown = build_published_release(20, BuildKind::Test, DEVICE).tag;
+    assert!(matches!(
+        block_on(read_offered_release(&feed, &running, unknown)),
+        Err(OpenRefusal::NotPublished)
+    ));
+}

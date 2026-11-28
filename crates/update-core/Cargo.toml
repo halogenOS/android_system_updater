@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: The halogenOS Project
+# SPDX-License-Identifier: GPL-3.0-only
+[package]
+name = "update-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+byte-file.workspace = true
+byte-io.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+futures.workspace = true
+image-build.workspace = true
+log.workspace = true
+prost.workspace = true
+release.workspace = true
+sha256.workspace = true
+tokio.workspace = true
+update-metadata.workspace = true
+
+[dev-dependencies]
+ota-package.workspace = true
+sparse-image.workspace = true
+fs-read = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+
+[features]
+testing = []
+
+[lints]
+workspace = true
