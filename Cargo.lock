@@ -90,6 +90,13 @@ name = "byte-io"
 version = "0.1.0"
 
 [[package]]
+name = "byte-range"
+version = "0.1.0"
+dependencies = [
+ "http",
+]
+
+[[package]]
 name = "bytes"
 version = "1.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -359,6 +366,16 @@ name = "git-commit"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "http"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3ba2a386d7f85a81f119ad7498ebe444d2e22c2af0b86b069416ace48b3311a"
+dependencies = [
+ "bytes",
+ "itoa",
 ]
 
 [[package]]

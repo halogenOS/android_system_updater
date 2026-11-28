@@ -13,6 +13,7 @@ version = "0.1.0"
 bytes = "=1.11.1"
 chrono = { version = "=0.4.44", default-features = false, features = ["alloc"] }
 futures = { version = "=0.3.32", default-features = false, features = ["async-await", "executor", "std"] }
+http = "=1.4.0"
 log = "=0.4.29"
 prost = { version = "=0.14.6", default-features = false, features = ["derive", "std"] }
 tempfile = "=3.23.0"
@@ -28,6 +29,7 @@ sha256 = { path = "../../build/dist-package/crates/sha256" }
 sparse-image = { path = "../../build/dist-package/crates/sparse-image" }
 update-metadata = { path = "../../build/dist-package/crates/update-metadata" }
 
+byte-range = { path = "crates/byte-range" }
 update-core = { path = "crates/update-core" }
 
 [workspace.lints.clippy]
