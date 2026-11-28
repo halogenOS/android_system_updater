@@ -25,6 +25,7 @@ prost = { version = "=0.14.6", default-features = false, features = ["derive", "
 subtle = "=2.6.1"
 tempfile = "=3.23.0"
 tokio = { version = "=1.50.0", features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+zip = { version = "=9.2.0", default-features = false, features = ["deflate"] }
 
 byte-file = { path = "../../build/dist-package/crates/byte-file" }
 byte-io = { path = "../../build/dist-package/crates/byte-io" }
@@ -35,9 +36,11 @@ release = { path = "../../build/dist-package/crates/release" }
 sha256 = { path = "../../build/dist-package/crates/sha256" }
 sparse-image = { path = "../../build/dist-package/crates/sparse-image" }
 update-metadata = { path = "../../build/dist-package/crates/update-metadata" }
+zip-records = { path = "../../build/dist-package/crates/zip-records" }
 
 byte-range = { path = "crates/byte-range" }
 payload-server = { path = "crates/payload-server" }
+running-build = { path = "crates/running-build" }
 update-core = { path = "crates/update-core" }
 
 [workspace.lints.clippy]
