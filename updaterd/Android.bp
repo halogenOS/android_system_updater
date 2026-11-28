@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: The halogenOS Project
+// SPDX-License-Identifier: GPL-3.0-only
+
+package {
+    default_applicable_licenses: ["system_updater_license"],
+}
+
+rust_binary {
+    name: "updaterd",
+    crate_name: "updaterd",
+    srcs: ["src/main.rs"],
+    edition: "2024",
+    system_ext_specific: true,
+    init_rc: ["updaterd.rc"],
+    prefer_rlib: true,
+    cfgs: select(product_variable("debuggable"), {
+        true: ["debuggable"],
+        default: [],
+    }),
+    rustlibs: [
+        "custom.updater-rust",
+        "libandroid_logger",
+        "libbinder_rs",
+        "liblog_rust",
+        "libopen_payload",
+        "libpayload_server",
+        "librelease",
+        "librunning_build",
+        "librustutils",
+        "libtokio",
+        "libupdate_core",
+    ] + select(product_variable("debuggable"), {
+        true: ["libbase64_rust"],
+        default: [],
+    }),
+}

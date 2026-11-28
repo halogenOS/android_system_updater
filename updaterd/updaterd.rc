@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: The halogenOS Project
+# SPDX-License-Identifier: GPL-3.0-only
+
+service updaterd /system_ext/bin/updaterd
+    interface aidl custom.updater.IUpdater
+    user updater
+    group updater inet cache
+    disabled
+    oneshot
+
+on post-fs-data
+    mkdir /data/misc/updaterd 0700 updater updater
