@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: The halogenOS Project
+# SPDX-License-Identifier: GPL-3.0-only
+[package]
+name = "payload-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64.workspace = true
+byte-range.workspace = true
+bytes.workspace = true
+futures.workspace = true
+getrandom.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+libc.workspace = true
+log.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+hyper = { workspace = true, features = ["client"] }
+
+[lints]
+workspace = true
