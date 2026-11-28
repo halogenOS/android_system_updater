@@ -48,6 +48,7 @@ update-metadata = { path = "../../build/dist-package/crates/update-metadata" }
 zip-records = { path = "../../build/dist-package/crates/zip-records" }
 
 byte-range = { path = "crates/byte-range" }
+open-payload = { path = "crates/open-payload" }
 payload-server = { path = "crates/payload-server" }
 release-sources = { path = "crates/release-sources" }
 running-build = { path = "crates/running-build" }
