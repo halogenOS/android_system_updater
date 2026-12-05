@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-FileCopyrightText: The halogenOS Project -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <string name="app_name">System update</string>
+    <string name="back">Back</string>
+    <string name="settings">Settings</string>
+    <string name="settings_summary"><xliff:g id="channel" example="Test channel">%1$s</xliff:g>, <xliff:g id="checks" example="daily checks">%2$s</xliff:g></string>
+    <string name="settings_summary_channel_test">Test channel</string>
+    <string name="settings_summary_channel_release_candidate">Release candidate channel</string>
+    <string name="settings_summary_channel_release">Release channel</string>
+    <string name="settings_summary_checks_daily">daily checks</string>
+    <string name="settings_summary_checks_weekly">weekly checks</string>
+    <string name="settings_summary_checks_off">automatic checks off</string>
+    <string name="this_phone">Current build</string>
+    <string name="notes_title">What\'s new</string>
+    <string name="notes_number"><xliff:g id="number" example="2">%1$d</xliff:g>.</string>
+
+    <string name="tag_test">Test build</string>
+    <string name="tag_release_candidate">Release candidate</string>
+    <string name="tag_release">Release</string>
+
+    <string name="state_available">Update available</string>
+    <string name="fact_released">Released</string>
+    <string name="fact_security_patch">Security patch</string>
+    <string name="fact_download">Download</string>
+    <string name="fact_only_changes">Only changed files</string>
+    <string name="fact_full_build">Full size</string>
+    <string name="action_install_now">Install now</string>
+    <string name="action_install_tonight">Install tonight</string>
+    <string name="installs_tonight">Scheduled for tonight while charging</string>
+    <string name="action_cancel_install_tonight">Cancel tonight\'s install</string>
+    <string name="install_stopped">Installation stopped</string>
+
+    <string name="state_installing">Installing</string>
+    <string name="installation_progress">Installation progress</string>
+    <string name="percent"><xliff:g id="percent" example="64">%1$d</xliff:g>%%</string>
+    <string name="progress_description"><xliff:g id="percent" example="64%">%1$s</xliff:g>, <xliff:g id="amount" example="1.20 GB of 1.88 GB">%2$s</xliff:g>, <xliff:g id="time" example="About 6 min left">%3$s</xliff:g></string>
+    <string name="amount_of"><xliff:g id="done" example="1.20 GB">%1$s</xliff:g> of <xliff:g id="total" example="1.88 GB">%2$s</xliff:g></string>
+    <string name="time_left_minutes">About <xliff:g id="minutes" example="6">%1$d</xliff:g> min left</string>
+    <string name="time_left_hours">About <xliff:g id="hours" example="1">%1$d</xliff:g> hr <xliff:g id="minutes" example="20">%2$d</xliff:g> min left</string>
+    <string name="time_left_hours_only">About <xliff:g id="hours" example="1">%1$d</xliff:g> hr left</string>
+    <string name="time_left_under_minute">Less than a minute left</string>
+    <string name="retrying">Connection lost, retrying…</string>
+    <string name="paused">Paused</string>
+    <string name="paused_wifi_needed">Paused: waiting for Wi-Fi</string>
+    <string name="paused_mobile_data">Paused: on mobile data</string>
+    <string name="step_checking">Checking</string>
+    <string name="step_checked">Checked</string>
+    <string name="step_writing">Downloading and installing</string>
+    <string name="step_verifying">Verifying</string>
+    <string name="step_finishing">Finishing up</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="use_phone_meanwhile">You can keep using your phone while this installs.</string>
+
+    <string name="state_ready">Ready to restart</string>
+    <string name="installed_second_slot">Installed in the background</string>
+    <string name="action_restart_now">Restart now</string>
+    <string name="action_restart_tonight">Restart tonight at <xliff:g id="time" example="3:00">%1$s</xliff:g></string>
+    <string name="restarts_tonight">Scheduled to restart tonight at <xliff:g id="time" example="3:00">%1$s</xliff:g></string>
+    <string name="action_cancel_restart_tonight">Cancel tonight\'s restart</string>
+    <string name="rollback_safety">If the update fails to boot, your phone will automatically return to <xliff:g id="build" example="20261118.1301.6-tb">%1$s</xliff:g>.</string>
+    <string name="keep_data">Your apps and data won\'t be affected.</string>
+
+    <string name="state_rolled_back">Update couldn\'t start</string>
+    <string name="rolled_back_line">Your phone reverted to <xliff:g id="build" example="20261118.1301.6-tb">%1$s</xliff:g>. Your apps and data are intact.</string>
+    <string name="action_install_again">Install again</string>
+    <string name="action_show_details">Show details</string>
+    <string name="details_title">Details</string>
+    <string name="details_new_build">New build</string>
+    <string name="details_previous_build">Previous build</string>
+    <string name="details_install_started">Install started</string>
+    <string name="details_last_error">Last error</string>
+    <string name="details_no_error">None</string>
+    <string name="action_close">Close</string>
+
+    <string name="state_up_to_date">Up to date</string>
+    <string name="state_checking">Checking</string>
+    <string name="state_not_checked">Not checked yet</string>
+    <string name="waiting_for_test">Waiting for the next test build</string>
+    <string name="waiting_for_release_candidate">Waiting for the next release candidate</string>
+    <string name="waiting_for_release">Waiting for the next release</string>
+    <string name="last_checked">Last checked</string>
+    <string name="last_checked_today">Today, <xliff:g id="time" example="09:12">%1$s</xliff:g></string>
+    <string name="last_checked_yesterday">Yesterday, <xliff:g id="time" example="09:12">%1$s</xliff:g></string>
+    <string name="last_checked_never">Never</string>
+    <string name="action_check_now">Check now</string>
+    <string name="check_failed">Check failed</string>
+    <string name="action_try_again">Try again</string>
+    <string name="newest_test">Newest test build</string>
+    <string name="newest_release_candidate">Newest release candidate</string>
+    <string name="newest_release">Newest release</string>
+    <string name="standing_older">Older</string>
+    <string name="standing_older_patch">Older security patch</string>
+    <string name="standing_older_part">Older firmware</string>
+    <string name="standing_other_key">Different signing key</string>
+    <string name="standing_older_format">Older package format</string>
+    <string name="standing_newer_format">Newer package format</string>
+    <string name="standing_unreadable">Unreadable release</string>
+
+    <string name="channel_title">Channel</string>
+    <string name="channel_hint">Older builds are never installed. Switching channels waits for the next newer build.</string>
+    <string name="channel_test">Test</string>
+    <string name="channel_test_sub">Includes test builds, release candidates, and releases</string>
+    <string name="channel_release_candidate">Release candidate</string>
+    <string name="channel_release_candidate_sub">Includes release candidates and releases</string>
+    <string name="channel_release">Release</string>
+    <string name="channel_release_sub">Stable releases only</string>
+    <string name="automatic_updates">Automatic updates</string>
+    <string name="setting_checks">Checks</string>
+    <string name="checks_daily">Daily</string>
+    <string name="checks_weekly">Weekly</string>
+    <string name="checks_off">Off</string>
+    <string name="setting_mobile_data">Download on mobile data</string>
+    <string name="mobile_data_ask">Ask</string>
+    <string name="mobile_data_always">Always</string>
+    <string name="mobile_data_never">Never</string>
+    <string name="setting_install_time">Install time</string>
+    <string name="install_right_away">Right away</string>
+    <string name="install_at_night">At night while charging</string>
+
+    <string name="mobile_data_title">Download on mobile data?</string>
+    <string name="mobile_data_text">This update is <xliff:g id="size" example="1.88 GB">%1$s</xliff:g>. Mobile data charges may apply.</string>
+    <string name="action_download">Download</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="wifi_needed_title">Wi-Fi required</string>
+    <string name="wifi_needed_text">Updates are set to download on Wi-Fi only.</string>
+    <string name="action_ok">OK</string>
+    <string name="busy_title">Can\'t install right now</string>
+    <string name="busy_another_install">An update is already installing.</string>
+    <string name="busy_waits_for_restart">An update is already installed and ready to restart.</string>
+    <string name="busy_previous_update_finishing">Finishing up the previous update. Try again in a moment.</string>
+    <string name="busy_engine_not_connected">System update service isn\'t ready yet. Try again in a moment.</string>
+
+    <string name="problem_host_unreachable">Couldn\'t reach <xliff:g id="host" example="github.com">%1$s</xliff:g>.</string>
+    <string name="problem_host_refused"><xliff:g id="host" example="github.com">%1$s</xliff:g> refused the download.</string>
+    <string name="problem_host_other_bytes">Download from <xliff:g id="host" example="github.com">%1$s</xliff:g> didn\'t match the release checksum.</string>
+    <string name="problem_stored_piece">Downloaded update data was corrupted. Try again to re-download it.</string>
+    <string name="problem_storage_needed">Free up <xliff:g id="size" example="1.2 GB">%1$s</xliff:g> of storage to install this update.</string>
+    <string name="problem_release_unusable">This update package isn\'t valid for installation.</string>
+    <string name="problem_release_not_published">This update is no longer available for your device.</string>
+    <string name="problem_release_not_offered">This update isn\'t available for your device.</string>
+    <string name="problem_daemon_failed">System update service ran into an internal error.</string>
+    <string name="problem_daemon_unavailable">System update service isn\'t running. Try again in a moment.</string>
+    <string name="problem_engine_failed">Installation failed (error <xliff:g id="code" example="9">%1$d</xliff:g>). Try again later.</string>
+    <string name="problem_engine_refused">Couldn\'t start installation. Try again in a moment.</string>
+    <string name="problem_engine_stopped">System update service stopped unexpectedly. Try again to pick up where it left off.</string>
+
+    <string name="channel_install_progress">Install progress</string>
+    <string name="channel_update_status">Update status</string>
+    <string name="notification_installing">Installing update</string>
+    <string name="notification_available_text"><xliff:g id="build" example="20261118.1447.7-tb">%1$s</xliff:g> is ready to install.</string>
+    <string name="notification_available_tonight_text"><xliff:g id="build" example="20261118.1447.7-tb">%1$s</xliff:g> is scheduled for tonight while charging.</string>
+    <string name="notification_ready_text">Restart to finish updating to <xliff:g id="build" example="20261118.1447.7-tb">%1$s</xliff:g>.</string>
+    <string name="notification_installed">Update installed</string>
+    <string name="notification_paused">Update paused</string>
+    <string name="notification_paused_wifi_text">Connect to Wi-Fi and open System update to resume downloading.</string>
+    <string name="notification_paused_mobile_data_text">Switched to mobile data. Open System update to continue downloading.</string>
+    <string name="notification_installed_text">Now running <xliff:g id="build" example="20261118.1447.7-tb">%1$s</xliff:g>.</string>
+</resources>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-FileCopyrightText: The halogenOS Project -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<resources>
+    <style name="Theme.Updater" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/page_background</item>
+    </style>
+</resources>

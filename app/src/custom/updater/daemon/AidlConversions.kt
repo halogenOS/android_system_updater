@@ -1,0 +1,173 @@
+// SPDX-FileCopyrightText: The halogenOS Project
+// SPDX-License-Identifier: GPL-3.0-only
+
+package custom.updater.daemon
+
+import android.util.Base64
+import android.util.Log
+import custom.updater.Channel
+import custom.updater.ChannelRelease
+import custom.updater.ChannelReleases
+import custom.updater.CheckResult
+import custom.updater.HostProblem
+import custom.updater.InvalidRelease
+import custom.updater.LocalFault
+import custom.updater.PayloadLocation
+import custom.updater.Problem
+import custom.updater.Reading
+import custom.updater.engine.PayloadSource
+import custom.updater.problem.DaemonFault
+import custom.updater.problem.HostAnswer
+import custom.updater.problem.HostFailure
+import custom.updater.problem.HostReport
+import custom.updater.problem.UpdateProblem
+import custom.updater.release.ByteCount
+import custom.updater.release.ChannelReport
+import custom.updater.release.InvalidReason
+import custom.updater.release.PublishedRelease
+import custom.updater.release.ReleaseFacts
+import custom.updater.release.ReleaseReading
+import custom.updater.release.ReleaseTag
+import custom.updater.release.UpdateChannel
+import custom.updater.release.Verdict
+import java.time.Instant
+import java.time.LocalDate
+import java.time.format.DateTimeParseException
+
+private const val TAG = "AidlConversions"
+
+internal val UpdateChannel.aidl: Byte
+    get() = when (this) {
+        UpdateChannel.TEST -> Channel.TEST
+        UpdateChannel.RELEASE_CANDIDATE -> Channel.RELEASE_CANDIDATE
+        UpdateChannel.RELEASE -> Channel.RELEASE
+    }
+
+internal fun CheckResult.toOutcome(channel: UpdateChannel): CheckOutcome = when (tag) {
+    CheckResult.Tag.releases -> CheckOutcome.Found(releases.toReport(channel))
+    CheckResult.Tag.problem -> CheckOutcome.Failed(problem.toProblem())
+    else -> CheckOutcome.Failed(UpdateProblem.DaemonUnavailable("unknown check result $tag"))
+}
+
+private fun ChannelReleases.toReport(channel: UpdateChannel): ChannelReport {
+    val newestRelease = newest?.toPublishedRelease()
+    return ChannelReport(
+        channel = channel,
+        newest = newestRelease,
+        offered = offered?.toPublishedRelease()?.offered,
+        runningTag = runningTag?.let(::parseTag),
+    )
+}
+
+private fun ChannelRelease.toPublishedRelease(): PublishedRelease? = parseTag(tag)?.let { parsedTag ->
+    PublishedRelease(
+        tag = parsedTag,
+        publishedAt = Instant.ofEpochMilli(publishedAtMillis),
+        notes = notes.orEmpty(),
+        reading = reading.toReading(),
+    )
+}
+
+private fun parseTag(text: String): ReleaseTag? =
+    ReleaseTag.parse(text).also { if (it == null) Log.w(TAG, "updaterd sent the tag $text that names no build kind") }
+
+private fun Reading.toReading(): ReleaseReading = when (tag) {
+    Reading.Tag.read -> ReleaseReading.Read(
+        ReleaseFacts(
+            securityPatch = parsePatchLevel(read.securityPatchLevel),
+            fullSize = ByteCount(read.fullSize),
+            downloadSize = ByteCount(read.downloadSize),
+            verdict = read.verdict.toVerdict(),
+        ),
+    )
+    Reading.Tag.newerFormat -> ReleaseReading.NewerFormat
+    else -> ReleaseReading.Invalid
+}
+
+private fun parsePatchLevel(text: String?): LocalDate? =
+    text?.let {
+        try {
+            LocalDate.parse(it)
+        } catch (malformed: DateTimeParseException) {
+            Log.w(TAG, "updaterd sent the security patch level $it that is not a date", malformed)
+            null
+        }
+    }
+
+private fun Byte.toVerdict(): Verdict? = when (this) {
+    custom.updater.Verdict.OFFERED -> Verdict.OFFERED
+    custom.updater.Verdict.NOT_NEWER -> Verdict.NOT_NEWER
+    custom.updater.Verdict.OLDER_PATCH_LEVEL -> Verdict.OLDER_PATCH_LEVEL
+    custom.updater.Verdict.OLDER_PARTITION -> Verdict.OLDER_PARTITION
+    custom.updater.Verdict.OTHER_KEY -> Verdict.OTHER_KEY
+    custom.updater.Verdict.OLDER_FORMAT -> Verdict.OLDER_FORMAT
+    else -> null
+}
+
+private fun Byte.toInvalidReason(): InvalidReason? = when (this) {
+    InvalidRelease.UNREADABLE -> InvalidReason.UNREADABLE
+    InvalidRelease.DEVICE_DIFFERS -> InvalidReason.DEVICE_DIFFERS
+    InvalidRelease.PATCH_LEVEL_UNREADABLE -> InvalidReason.PATCH_LEVEL_UNREADABLE
+    InvalidRelease.TOO_LARGE -> InvalidReason.TOO_LARGE
+    InvalidRelease.METADATA_DIFFERS -> InvalidReason.METADATA_DIFFERS
+    InvalidRelease.FILE_WITHOUT_SOURCE -> InvalidReason.FILE_WITHOUT_SOURCE
+    InvalidRelease.OPERATION_DIFFERS -> InvalidReason.OPERATION_DIFFERS
+    InvalidRelease.IMAGE_UNBUILDABLE -> InvalidReason.IMAGE_UNBUILDABLE
+    InvalidRelease.STOCK_FIRMWARE_UNREADABLE -> InvalidReason.STOCK_FIRMWARE_UNREADABLE
+    else -> null
+}
+
+internal fun Byte.toDaemonFault(): DaemonFault? = when (this) {
+    LocalFault.NO_RELEASE_REPOSITORY -> DaemonFault.NO_RELEASE_REPOSITORY
+    LocalFault.RUNNING_BUILD_UNREADABLE -> DaemonFault.RUNNING_BUILD_UNREADABLE
+    LocalFault.STORAGE_FAILS -> DaemonFault.STORAGE_FAILS
+    LocalFault.SERVING_FAILS -> DaemonFault.SERVING_FAILS
+    LocalFault.TLS_SETUP_FAILS -> DaemonFault.TLS_SETUP_FAILS
+    LocalFault.LOCAL_COPY_UNREADABLE -> DaemonFault.LOCAL_COPY_UNREADABLE
+    else -> null
+}
+
+private fun Byte.toHostFailure(): HostFailure? = when (this) {
+    custom.updater.HostFailure.NO_CONNECTION -> HostFailure.NO_CONNECTION
+    custom.updater.HostFailure.CLIENT_REFUSED -> HostFailure.CLIENT_REFUSED
+    custom.updater.HostFailure.ENDED_EARLY -> HostFailure.ENDED_EARLY
+    custom.updater.HostFailure.OTHER_BYTES -> HostFailure.OTHER_BYTES
+    custom.updater.HostFailure.OTHER_RANGE -> HostFailure.OTHER_RANGE
+    custom.updater.HostFailure.UNREADABLE -> HostFailure.UNREADABLE
+    else -> null
+}
+
+private fun HostProblem.toReport(): HostReport = HostReport(
+    address = address.orEmpty(),
+    answer = when (answer.tag) {
+        custom.updater.HostAnswer.Tag.status -> HostAnswer.Status(answer.status)
+        custom.updater.HostAnswer.Tag.failure -> HostAnswer.Failure(answer.failure.toHostFailure())
+        custom.updater.HostAnswer.Tag.retryLater ->
+            HostAnswer.RetryLater(answer.retryLater.status, answer.retryLater.retryAfterSeconds)
+        else -> HostAnswer.Failure(null)
+    },
+)
+
+internal fun Problem.toProblem(): UpdateProblem = when (tag) {
+    Problem.Tag.unreachable -> UpdateProblem.HostUnreachable(unreachable.toReport())
+    Problem.Tag.refused -> UpdateProblem.HostRefused(refused.toReport())
+    Problem.Tag.differs -> UpdateProblem.HostSentOtherBytes(differs.toReport())
+    Problem.Tag.pieceDiffers -> UpdateProblem.StoredPieceDiffers(pieceDiffers.toHex())
+    Problem.Tag.storageNeeded -> UpdateProblem.StorageNeeded(ByteCount(storageNeeded))
+    Problem.Tag.releaseInvalid -> UpdateProblem.ReleaseUnusable(releaseInvalid.toInvalidReason())
+    Problem.Tag.notPublished -> UpdateProblem.ReleaseNotPublished(notPublished.orEmpty())
+    Problem.Tag.notOffered -> UpdateProblem.ReleaseNotOffered
+    Problem.Tag.localFault -> UpdateProblem.DaemonFailed(localFault.toDaemonFault())
+    else -> UpdateProblem.DaemonUnavailable("unknown problem $tag")
+}
+
+private fun ByteArray.toHex(): String = joinToString(separator = "") { "%02x".format(it) }
+
+internal fun PayloadLocation.toSource(): PayloadSource = PayloadSource(
+    url = url,
+    size = ByteCount(size),
+    fileHashBase64 = Base64.encodeToString(fileHash, Base64.NO_WRAP),
+    metadataSize = ByteCount(metadataSize),
+    authorization = authorization,
+    downloadRetries = downloadRetries,
+)

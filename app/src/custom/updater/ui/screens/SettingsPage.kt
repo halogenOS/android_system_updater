@@ -1,0 +1,172 @@
+// SPDX-FileCopyrightText: The halogenOS Project
+// SPDX-License-Identifier: GPL-3.0-only
+
+package custom.updater.ui.screens
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import custom.updater.R
+import custom.updater.record.CheckSchedule
+import custom.updater.record.InstallSchedule
+import custom.updater.record.MobileDataPolicy
+import custom.updater.record.UpdaterRecord
+import custom.updater.release.UpdateChannel
+import custom.updater.ui.UpdaterViewModel
+import custom.updater.ui.components.FillingCard
+import custom.updater.ui.components.LocalVesselTone
+import custom.updater.ui.components.PlainCard
+import custom.updater.ui.components.SegmentedSetting
+import custom.updater.ui.components.UpdaterIcon
+import custom.updater.ui.components.UpdaterPage
+import custom.updater.ui.components.WideLayout
+import custom.updater.ui.components.rememberRowsFill
+import custom.updater.ui.theme.LocalUpdaterColors
+import custom.updater.ui.theme.UpdaterType
+
+private val ChoiceHeight = 80.dp
+private val ChoicesBottomPadding = 12.dp
+
+@Composable
+fun SettingsPage(record: UpdaterRecord, model: UpdaterViewModel, onBack: () -> Unit) {
+    UpdaterPage(
+        title = stringResource(R.string.settings),
+        backLabel = stringResource(R.string.back),
+        onBack = onBack,
+        wideLayout = WideLayout.EVEN_COLUMNS,
+        card = { ChannelCard(record.channel, model::chooseChannel) },
+    ) {
+        PlainCard(stringResource(R.string.automatic_updates)) {
+            SegmentedSetting(
+                name = stringResource(R.string.setting_checks),
+                icon = UpdaterIcon.CLOCK,
+                options = CheckSchedule.entries.map { it to stringResource(it.labelRes) },
+                chosen = record.checkSchedule,
+                onChoose = model::chooseCheckSchedule,
+            )
+            SegmentedSetting(
+                name = stringResource(R.string.setting_mobile_data),
+                icon = UpdaterIcon.SIGNAL,
+                options = MobileDataPolicy.entries.map { it to stringResource(it.labelRes) },
+                chosen = record.mobileDataPolicy,
+                onChoose = model::chooseMobileDataPolicy,
+            )
+            SegmentedSetting(
+                name = stringResource(R.string.setting_install_time),
+                icon = UpdaterIcon.MOON,
+                options = InstallSchedule.entries.map { it to stringResource(it.labelRes) },
+                chosen = record.installSchedule,
+                onChoose = model::chooseInstallSchedule,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChannelCard(chosen: UpdateChannel, onChoose: (UpdateChannel) -> Unit) {
+    val fill = rememberRowsFill(chosen.offeredKinds.size, ChoiceHeight, ChoicesBottomPadding)
+    FillingCard(LocalUpdaterColors.current.teal, fill) {
+        val tone = LocalVesselTone.current
+        Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 22.dp)) {
+            Text(
+                stringResource(R.string.channel_title),
+                style = UpdaterType.channelState,
+                color = tone.text,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                stringResource(R.string.channel_hint),
+                style = UpdaterType.hint,
+                color = tone.muted,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+        }
+        Column(Modifier.padding(bottom = ChoicesBottomPadding).selectableGroup()) {
+            UpdateChannel.entries.sortedByDescending { it.offeredKinds.size }.forEach { channel ->
+                ChannelChoice(channel, channel == chosen) { onChoose(channel) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelChoice(channel: UpdateChannel, chosen: Boolean, onClick: () -> Unit) {
+    val tone = LocalVesselTone.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(ChoiceHeight)
+            .selectable(selected = chosen, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 24.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(20.dp).border(2.dp, if (chosen) tone.actionBackground else tone.muted, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (chosen) Box(Modifier.size(10.dp).background(tone.actionBackground, CircleShape))
+        }
+        Column {
+            Text(
+                stringResource(channel.nameRes),
+                style = if (chosen) UpdaterType.choiceNameChosen else UpdaterType.choiceName,
+                color = tone.text,
+            )
+            Text(stringResource(channel.descriptionRes), style = UpdaterType.choiceSub, color = tone.muted)
+        }
+    }
+}
+
+private val UpdateChannel.nameRes: Int
+    get() = when (this) {
+        UpdateChannel.TEST -> R.string.channel_test
+        UpdateChannel.RELEASE_CANDIDATE -> R.string.channel_release_candidate
+        UpdateChannel.RELEASE -> R.string.channel_release
+    }
+
+private val UpdateChannel.descriptionRes: Int
+    get() = when (this) {
+        UpdateChannel.TEST -> R.string.channel_test_sub
+        UpdateChannel.RELEASE_CANDIDATE -> R.string.channel_release_candidate_sub
+        UpdateChannel.RELEASE -> R.string.channel_release_sub
+    }
+
+private val CheckSchedule.labelRes: Int
+    get() = when (this) {
+        CheckSchedule.DAILY -> R.string.checks_daily
+        CheckSchedule.WEEKLY -> R.string.checks_weekly
+        CheckSchedule.OFF -> R.string.checks_off
+    }
+
+private val MobileDataPolicy.labelRes: Int
+    get() = when (this) {
+        MobileDataPolicy.ASK -> R.string.mobile_data_ask
+        MobileDataPolicy.ALWAYS -> R.string.mobile_data_always
+        MobileDataPolicy.NEVER -> R.string.mobile_data_never
+    }
+
+private val InstallSchedule.labelRes: Int
+    get() = when (this) {
+        InstallSchedule.RIGHT_AWAY -> R.string.install_right_away
+        InstallSchedule.AT_NIGHT -> R.string.install_at_night
+    }

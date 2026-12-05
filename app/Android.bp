@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: The halogenOS Project
+// SPDX-License-Identifier: GPL-3.0-only
+
+package {
+    default_applicable_licenses: ["system_updater_license"],
+}
+
+android_app {
+    name: "CustomUpdater",
+    srcs: ["src/**/*.kt"],
+    privileged: true,
+    system_ext_specific: true,
+    platform_apis: true,
+    certificate: "platform",
+    min_sdk_version: "35",
+    use_resource_processor: true,
+    static_libs: [
+        "androidx.activity_activity-compose",
+        "androidx.compose.animation_animation",
+        "androidx.compose.foundation_foundation",
+        "androidx.compose.material3_material3",
+        "androidx.compose.runtime_runtime",
+        "androidx.compose.ui_ui",
+        "androidx.lifecycle_lifecycle-runtime-compose",
+        "androidx.lifecycle_lifecycle-viewmodel-compose",
+        "commonmark-java",
+        "custom.updater-java",
+        "kotlinx-coroutines-android",
+    ],
+    required: [
+        "default-permissions-custom-updater.xml",
+        "privapp-permissions-custom-updater.xml",
+        "updaterd",
+    ],
+}
+
+prebuilt_etc {
+    name: "privapp-permissions-custom-updater.xml",
+    src: "privapp-permissions-custom-updater.xml",
+    sub_dir: "permissions",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "default-permissions-custom-updater.xml",
+    src: "default-permissions-custom-updater.xml",
+    sub_dir: "default-permissions",
+    system_ext_specific: true,
+}
