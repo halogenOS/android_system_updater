@@ -89,6 +89,21 @@ impl PieceStore {
         }
     }
 
+    /// The bytes of `piece` that the store has: the length of the stored piece, else of its
+    /// partial file, else 0.
+    pub(crate) fn stored_len(&self, piece: &Piece) -> io::Result<u64> {
+        let stored = self.build_stored_path(&piece.sha256);
+        match fs::metadata(&stored) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match fs::metadata(partial_path(&stored)?) {
+                    Err(partial) if partial.kind() == io::ErrorKind::NotFound => Ok(0),
+                    measured => measured.map(|metadata| metadata.len()),
+                }
+            }
+            measured => measured.map(|metadata| metadata.len()),
+        }
+    }
+
     pub(crate) fn open_writer(
         &self,
         piece: Piece,

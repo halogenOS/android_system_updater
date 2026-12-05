@@ -209,6 +209,7 @@ fn settle<P, D>(
         }
         (Ok(()), Err(FetchFailure::Refused(problem))) => PieceFailure::Refused(problem),
         (Ok(()), Err(FetchFailure::Differs(difference))) => PieceFailure::Differs(difference),
+        (Ok(()), Err(FetchFailure::Unreadable(error))) => PieceFailure::Unreadable(error),
         (Ok(()), Err(FetchFailure::PauseNotDrawn { after, source })) => {
             PieceFailure::PauseNotDrawn { after, source }
         }
@@ -237,6 +238,7 @@ async fn end_failed_fetch<P, D>(
         | PieceFailure::Refused(_)
         | PieceFailure::StorageFull { .. }
         | PieceFailure::Store(_)
+        | PieceFailure::Unreadable(_)
         | PieceFailure::PauseNotDrawn { .. } => work.run(move || drop(writing)).await,
     }
     failure
@@ -251,10 +253,20 @@ async fn write_fetched<P: Send + Sync + 'static, D: Send + Sync + 'static>(
 ) -> (FetchEnd<P, D>, Writing) {
     let piece = writing.writer.piece();
     let (sink, arriving) = PieceSink::open(writing.writer.written(), work.clone());
+    let context = Arc::clone(&retries.context);
     let (fetched, (written, writing)) = futures::join!(
         source.fetch(&piece, sink, retries),
         work.run(move || {
-            let written = write_arriving(&mut writing.writer, arriving, progress.as_ref());
+            let report = |writer: &PieceWriter| {
+                if let Some(progress) = &progress {
+                    progress.send_modify(|readable| {
+                        readable.resumed_from = writer.resumed_from();
+                        readable.len = writer.written();
+                    });
+                }
+                context.record_stored(&writer.piece(), writer.written());
+            };
+            let written = write_arriving(&mut writing.writer, arriving, report);
             (written, writing)
         }),
     );
@@ -263,21 +275,13 @@ async fn write_fetched<P: Send + Sync + 'static, D: Send + Sync + 'static>(
 
 /// Writes the chunks of `arriving` with `writer` until the source drops its sink, and makes each
 /// chunk readable once it is written: the writer flushes after each chunk, which is one arrival of
-/// bytes from the network. A failed write or flush ends the loop, which closes the channel for
-/// the source.
+/// bytes from the network. `report` hears of the bytes stored before the first chunk and after
+/// each chunk. A failed write or flush ends the loop, which closes the channel for the source.
 fn write_arriving(
     writer: &mut PieceWriter,
     mut arriving: mpsc::Receiver<Bytes>,
-    progress: Option<&Progress>,
+    report: impl Fn(&PieceWriter),
 ) -> Result<(), WriteFailure> {
-    let report = |writer: &PieceWriter| {
-        if let Some(progress) = progress {
-            progress.send_modify(|readable| {
-                readable.resumed_from = writer.resumed_from();
-                readable.len = writer.written();
-            });
-        }
-    };
     report(writer);
     while let Some(chunk) = arriving.blocking_recv() {
         writer.write(&chunk)?;

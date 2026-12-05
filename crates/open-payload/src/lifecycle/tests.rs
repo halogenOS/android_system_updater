@@ -1,21 +1,24 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::future::{self, Future};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use payload_server::{ClientLeft, PayloadBody, PayloadServer, ResponseOut};
 use release::ReleaseTag;
 use sha256::Sha256Digest;
 use tempfile::TempDir;
-use tokio::runtime::Runtime;
+use tokio::runtime::{Builder, Runtime};
 use tokio::sync::watch;
-use update_core::PayloadFacts;
+use tokio::time::sleep;
+use update_core::{DownloadProgress, PayloadFacts};
 
 use super::{
-    EndFailure, OpenPayload, PayloadListener, PayloadLocation, PayloadSession, PayloadSetup,
-    SessionOpener,
+    EndFailure, Ending, OpenPayload, PayloadListener, PayloadLocation, PayloadSession,
+    PayloadSetup, SessionOpener,
 };
 use crate::care_map_file::read_care_map_in;
 use crate::{LocalFault, Problem, SessionReporter};
@@ -28,12 +31,14 @@ fn build_payload_facts() -> PayloadFacts {
         sha256: Sha256Digest::of(b"payload"),
         metadata_size: 4,
         download_retries: 3,
+        download_size: 8,
     }
 }
 
 #[derive(Debug, Eq, PartialEq)]
 enum SessionStep {
     Opened(ReleaseTag),
+    OpenDropped(ReleaseTag),
     EndStarted(ReleaseTag),
     Ended(ReleaseTag),
 }
@@ -42,6 +47,18 @@ struct TestSessions {
     steps: mpsc::Sender<SessionStep>,
     reporters: mpsc::Sender<SessionReporter>,
     may_end: watch::Receiver<bool>,
+    opens_complete: bool,
+}
+
+struct UncompletedOpen {
+    tag: ReleaseTag,
+    steps: mpsc::Sender<SessionStep>,
+}
+
+impl Drop for UncompletedOpen {
+    fn drop(&mut self) {
+        self.steps.send(SessionStep::OpenDropped(self.tag)).unwrap();
+    }
 }
 
 struct TestSession {
@@ -72,24 +89,38 @@ impl SessionOpener for TestSessions {
     type Offered = ();
     type Session = TestSession;
 
-    async fn read_offered_release(&self, _tag: ReleaseTag) -> Result<(), Problem> {
-        Ok(())
+    fn read_offered_release(
+        &self,
+        _tag: ReleaseTag,
+    ) -> impl Future<Output = Result<(), Problem>> + Send {
+        future::ready(Ok(()))
     }
 
-    async fn open(
+    fn open(
         &self,
         tag: ReleaseTag,
         (): (),
         _pieces: &Path,
         reporter: SessionReporter,
-    ) -> Result<TestSession, Problem> {
+    ) -> impl Future<Output = Result<TestSession, Problem>> + Send {
         self.steps.send(SessionStep::Opened(tag)).unwrap();
         self.reporters.send(reporter).unwrap();
-        Ok(TestSession {
+        let session = TestSession {
             tag,
             steps: self.steps.clone(),
             may_end: self.may_end.clone(),
-        })
+        };
+        let uncompleted = (!self.opens_complete).then(|| UncompletedOpen {
+            tag,
+            steps: self.steps.clone(),
+        });
+        async move {
+            if let Some(uncompleted) = uncompleted {
+                future::pending::<()>().await;
+                drop(uncompleted);
+            }
+            Ok(session)
+        }
     }
 }
 
@@ -113,6 +144,7 @@ impl PayloadSession for TestSession {
 
 enum Heard {
     Ready(PayloadLocation),
+    Progress(DownloadProgress),
     Failed,
 }
 
@@ -124,6 +156,10 @@ impl PayloadListener for TestListener {
     }
 
     fn on_retrying(&self, _problem: &Problem, _failed_tries: u32) {}
+
+    fn on_progress(&self, progress: DownloadProgress) {
+        self.0.send(Heard::Progress(progress)).unwrap();
+    }
 
     fn on_failed(&self, _problem: &Problem) {
         self.0.send(Heard::Failed).unwrap();
@@ -141,7 +177,28 @@ struct Harness {
 
 impl Harness {
     fn new(sessions_may_end: bool) -> Self {
-        let runtime = Runtime::new().unwrap();
+        Self::build(Runtime::new().unwrap(), sessions_may_end, true)
+    }
+
+    /// A harness whose opens never complete, on a runtime whose clock moves only when no task
+    /// can advance.
+    fn with_uncompleted_opens() -> Self {
+        let runtime = Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        Self::build(runtime, true, false)
+    }
+
+    /// Runs the tasks of a harness made by [`Self::with_uncompleted_opens`] until none of them
+    /// can advance.
+    fn run_until_idle(&self) {
+        self.runtime
+            .block_on(async { sleep(Duration::from_secs(1)).await });
+    }
+
+    fn build(runtime: Runtime, sessions_may_end: bool, opens_complete: bool) -> Self {
         let folder = TempDir::new().unwrap();
         let (steps, steps_received) = mpsc::channel();
         let (reporters, reporters_received) = mpsc::channel();
@@ -153,6 +210,7 @@ impl Harness {
                 steps,
                 reporters,
                 may_end,
+                opens_complete,
             },
             server: runtime.block_on(PayloadServer::start()).unwrap(),
             pieces: folder.path().join("pieces"),
@@ -241,4 +299,55 @@ fn an_open_waits_for_the_session_task_of_the_previous_one() {
 
     assert_eq!(harness.steps.recv().unwrap(), SessionStep::Ended(first));
     assert_eq!(harness.steps.recv().unwrap(), SessionStep::Opened(second));
+}
+
+#[test]
+fn the_location_lists_the_bytes_that_the_session_downloads() {
+    let harness = Harness::new(true);
+    let (_payload, hearing) = harness.open(build_release_tag("20261128.1200.1-tb"), None);
+    let reporter = harness.reporters.recv().unwrap();
+    reporter.report_ready(build_payload_facts());
+    let Heard::Ready(location) = hearing.recv().unwrap() else {
+        panic!("the payload was not sent");
+    };
+    assert_eq!(location.download_bytes, 8);
+}
+
+#[test]
+fn the_progress_of_the_session_reaches_the_listener_after_the_location_first_and_last_at_once() {
+    let harness = Harness::new(true);
+    let (_payload, hearing) = harness.open(build_release_tag("20261128.1200.1-tb"), None);
+    let reporter = harness.reporters.recv().unwrap();
+    let progress = |downloaded| DownloadProgress {
+        downloaded,
+        total: 8,
+    };
+    reporter.report_progress(progress(0));
+    reporter.report_ready(build_payload_facts());
+    assert!(matches!(hearing.recv().unwrap(), Heard::Ready(_)));
+    assert!(matches!(hearing.recv().unwrap(), Heard::Progress(heard) if heard == progress(0)));
+    reporter.report_progress(progress(8));
+    assert!(matches!(hearing.recv().unwrap(), Heard::Progress(heard) if heard == progress(8)));
+}
+
+#[test]
+fn a_close_drops_an_open_that_has_not_completed() {
+    let harness = Harness::with_uncompleted_opens();
+    let tag = build_release_tag("20261128.1200.1-tb");
+    let (payload, _hearing) = harness.open(tag, None);
+    harness.run_until_idle();
+    assert_eq!(harness.steps.try_recv(), Ok(SessionStep::Opened(tag)));
+
+    let ender = payload.ender();
+    let closed = harness.runtime.block_on(async {
+        tokio::select! {
+            closed = ender.end(Ending::Closed) => closed,
+            () = sleep(Duration::from_secs(3600)) => {
+                panic!("the close waits for an open that never completes")
+            }
+        }
+    });
+
+    assert_eq!(closed, Ok(()));
+    assert_eq!(harness.steps.try_recv(), Ok(SessionStep::OpenDropped(tag)));
 }

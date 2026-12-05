@@ -10,10 +10,12 @@ use release::ReleaseTag;
 use sha256::Sha256Digest;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
-use update_core::{PayloadFacts, PieceStore, run_blocking};
+use tokio::time::{Instant, sleep_until};
+use update_core::{DownloadProgress, PayloadFacts, PieceStore, run_blocking};
 
 use crate::care_map_file::set_care_map;
-use crate::cause_chain::join_causes;
+use crate::join_causes;
+use crate::progress_throttle::ProgressThrottle;
 use crate::reports::{SessionReporter, SessionReports, open_session_reports, receive_once};
 use crate::{LocalFault, Problem, convert_to_signed_count};
 
@@ -32,8 +34,9 @@ pub trait SessionOpener: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Self::Offered, Problem>> + Send;
 
     /// Opens the session of the payload of `offered`, the release `tag`. The session reports to
-    /// `reporter` and stores the pieces of the payload in `pieces`. The payload work waits until
-    /// the returned future completes.
+    /// `reporter` and stores the pieces of the payload in `pieces`. The payload work drops the
+    /// returned future when the payload is closed or replaced before the session is open, so work
+    /// that the future leaves running must not change `pieces` after that.
     fn open(
         &self,
         tag: ReleaseTag,
@@ -79,6 +82,10 @@ pub trait PayloadListener: Send + Sync + 'static {
     /// A file of the payload failed to arrive `failed_tries` times with `problem` and updaterd
     /// fetches it again.
     fn on_retrying(&self, problem: &Problem, failed_tries: u32);
+    /// The payload downloaded more of its bytes, as [`DownloadProgress`] counts them: `total` is
+    /// the `download_bytes` of the location. Reports are spaced out so that they do not flood
+    /// the listener; the first one and the one of the whole download come at once.
+    fn on_progress(&self, progress: DownloadProgress);
     /// The payload cannot be sent. Requests for the payload fail after this call.
     fn on_failed(&self, problem: &Problem);
 }
@@ -101,6 +108,9 @@ pub struct PayloadLocation {
     pub token: Token,
     /// The retries of a stalled transfer, `DOWNLOAD_RETRY` of `update_engine`.
     pub download_retries: i32,
+    /// The bytes that updaterd downloads for the payload, as
+    /// [`PayloadFacts::download_size`] counts them.
+    pub download_bytes: i64,
 }
 
 impl PayloadLocation {
@@ -113,6 +123,8 @@ impl PayloadLocation {
                 .map_err(Problem::ReleaseInvalid)?,
             token,
             download_retries: facts.download_retries,
+            download_bytes: convert_to_signed_count(facts.download_size)
+                .map_err(Problem::ReleaseInvalid)?,
         })
     }
 }
@@ -268,7 +280,12 @@ impl<O: SessionOpener> PayloadWork<O> {
             request = ends.recv() => return self.answer(request, None).await,
         };
         let (reporter, mut reports) = open_session_reports();
-        let mut phase = match self.open(tag, offered, reporter).await {
+        let mut throttle = ProgressThrottle::default();
+        let opened = tokio::select! {
+            opened = self.open(tag, offered, reporter) => opened,
+            request = ends.recv() => return self.answer(request, None).await,
+        };
+        let mut phase = match opened {
             Ok(session) => Phase::Preparing(session),
             Err(problem) => {
                 self.listener.on_failed(&problem);
@@ -285,6 +302,14 @@ impl<O: SessionOpener> PayloadWork<O> {
                     phase = self.fail(phase, &problem).await;
                 }
                 Ok(()) = reports.retrying.changed() => self.report_retry(&mut reports),
+                Ok(()) = reports.progress.changed(), if phase.is_serving() => {
+                    self.offer_progress(&mut reports, &mut throttle);
+                }
+                () = sleep_until(throttle.release_time().unwrap_or_else(Instant::now)),
+                    if phase.is_serving() && throttle.release_time().is_some() =>
+                {
+                    self.report_progress(throttle.release(Instant::now()));
+                }
                 failure = self.setup.server.wait_until_stopped(), if phase.is_serving() => {
                     log::error!("the payload server stopped: {}", join_causes(&*failure));
                     let problem = Problem::LocalFault(LocalFault::ServingFails);
@@ -306,6 +331,19 @@ impl<O: SessionOpener> PayloadWork<O> {
             .opener
             .open(tag, offered?, &self.setup.pieces, reporter)
             .await
+    }
+
+    fn offer_progress(&self, reports: &mut SessionReports, throttle: &mut ProgressThrottle) {
+        let progress = *reports.progress.borrow_and_update();
+        self.report_progress(
+            progress.and_then(|progress| throttle.offer(progress, Instant::now())),
+        );
+    }
+
+    fn report_progress(&self, progress: Option<DownloadProgress>) {
+        if let Some(progress) = progress {
+            self.listener.on_progress(progress);
+        }
     }
 
     fn report_retry(&self, reports: &mut SessionReports) {

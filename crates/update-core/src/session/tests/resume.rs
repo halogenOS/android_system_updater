@@ -32,7 +32,10 @@ fn stored_bytes_that_cannot_be_continued_are_fetched_again_from_the_start() {
 
     let streamed = running.read(boot_start..boot_start + 10).unwrap();
 
-    assert!(streamed == test.payload[usize::try_from(boot_start).unwrap()..][..10]);
+    assert_eq!(
+        streamed,
+        test.payload[usize::try_from(boot_start).unwrap()..][..10]
+    );
     assert_eq!(pieces.log().started_of(boot.sha256), 2);
     running.close();
 }
@@ -52,7 +55,10 @@ fn bytes_left_by_an_earlier_session_are_sent_before_their_piece_is_whole() {
 
     let streamed = running.read(boot_start..boot_start + 10).unwrap();
 
-    assert!(streamed == test.payload[usize::try_from(boot_start).unwrap()..][..10]);
+    assert_eq!(
+        streamed,
+        test.payload[usize::try_from(boot_start).unwrap()..][..10]
+    );
     assert!(!pieces.log().written.contains(&boot.sha256));
     drop(boot_delay);
     running.close();
@@ -72,7 +78,10 @@ fn an_operation_that_differs_in_bytes_of_an_earlier_session_fetches_its_piece_fr
 
     let streamed = running.read(boot_start..boot_start + 10).unwrap();
 
-    assert!(streamed == test.payload[usize::try_from(boot_start).unwrap()..][..10]);
+    assert_eq!(
+        streamed,
+        test.payload[usize::try_from(boot_start).unwrap()..][..10]
+    );
     assert_eq!(pieces.log().started_of(boot.sha256), 2);
     assert!(running.listener.heard.lock().unwrap().failures.is_empty());
     running.close();

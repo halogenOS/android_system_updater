@@ -7,14 +7,13 @@
 #![forbid(unsafe_code)]
 
 mod care_map_file;
-mod cause_chain;
 mod lifecycle;
 mod problem;
+mod progress_throttle;
 mod published_releases;
 mod reports;
 mod session_body;
 
-pub use cause_chain::join_causes;
 pub use lifecycle::{
     EndFailure, OpenPayload, PayloadEnder, PayloadListener, PayloadLocation, PayloadSession,
     PayloadSetup, SessionOpener,
@@ -25,3 +24,4 @@ pub use problem::{
 pub use published_releases::{PublishedReleases, ReleaseSession, StartFailure};
 pub use reports::SessionReporter;
 pub use session_body::SessionBody;
+pub use update_core::join_causes;

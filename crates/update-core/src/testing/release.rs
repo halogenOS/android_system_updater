@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 //! A release of four small payload images, one of each kind of image, with its payload as the
-//! signing run writes it.
+//! signing run writes it. One unfree file of the built image is edited, so the files fetched for
+//! it differ from the file that the image installs.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -13,9 +14,10 @@ use fs_read::testing::bytes::incompressible;
 use image_build::{FileToFill, mask_unfree_data};
 use ota_package::{PayloadImage, PayloadImageSource, write_payload_on_threads};
 use release::{
-    Base64Bytes, BuiltImage, ChunkOperation, ChunkOperationKind, Content, FormatVersion,
-    GitRepository, Image, ImagePath, PartitionName, Release, ReleaseParts, RepositoryPath,
-    Signature, Source, SourceBlob, SourceIndex, StockPackage, UncompressedPayload, WrittenImage,
+    Base64Bytes, BuiltImage, ChunkOperation, ChunkOperationKind, Content, Delta, DeltaPiece,
+    DeltaPieces, Edit, FormatVersion, GitRepository, Image, ImagePath, PartitionName, Release,
+    ReleaseParts, RepositoryPath, Signature, Source, SourceBlob, SourceIndex, StockPackage,
+    UncompressedPayload, WrittenImage,
 };
 use sha256::Sha256Digest;
 use sparse_image::{raw_image, write_sparse_image};
@@ -35,7 +37,10 @@ pub(crate) struct TestRelease {
     pub(crate) release: Release,
     pub(crate) payload: Vec<u8>,
     pub(crate) metadata_file: Vec<u8>,
+    /// The files fetched for the payload, by their SHA-256.
     pub(crate) files: BTreeMap<Sha256Digest, Vec<u8>>,
+    /// The unfree files of `system` as the image installs them, by their SHA-256.
+    pub(crate) installed: BTreeMap<Sha256Digest, Vec<u8>>,
 }
 
 impl TestRelease {
@@ -71,10 +76,75 @@ fn parse_partition_name(name: &str) -> PartitionName {
     name.parse().unwrap()
 }
 
+/// An unfree file of the system image: its path, its content, the bytes installed in the image
+/// and the files fetched for it.
+struct UnfreeFile {
+    path: ImagePath,
+    content: Content,
+    installed: Vec<u8>,
+    fetched: Vec<Vec<u8>>,
+}
+
 struct BuiltSystem {
     image: Vec<u8>,
     free_bytes: Vec<u8>,
-    unfree: Vec<(ImagePath, Content, Vec<u8>)>,
+    unfree: Vec<UnfreeFile>,
+}
+
+/// `installed` as the blob at `name`, without an edit.
+fn build_fetched_file(name: &str, installed: Vec<u8>) -> UnfreeFile {
+    let blob = SourceBlob {
+        source: SourceIndex(0),
+        path: RepositoryPath::from_str(&format!("system/{name}")).unwrap(),
+        sha256: Sha256Digest::of(&installed),
+        size: to_len(installed.len()),
+    };
+    UnfreeFile {
+        path: ImagePath::from_str(name).unwrap(),
+        content: Content::Fetched { blob, edit: None },
+        fetched: vec![installed.clone()],
+        installed,
+    }
+}
+
+/// `installed` as a blob whose line 5 reads `line five` and the delta file that edits it back,
+/// so that the files fetched for it differ from the installed file.
+fn build_edited_file(name: &str, installed: Vec<u8>) -> UnfreeFile {
+    let blob_bytes = [&installed[..35], b"line five\n", &installed[42..]].concat();
+    let delta_file = DeltaPieces(vec![
+        DeltaPiece::Copy { offset: 0, len: 35 },
+        DeltaPiece::Literal {
+            bytes: Base64Bytes::new(b"line 5\n".to_vec()),
+        },
+        DeltaPiece::Copy {
+            offset: 45,
+            len: to_len(installed.len()) - 42,
+        },
+    ])
+    .to_json()
+    .unwrap();
+    let content = Content::Fetched {
+        blob: SourceBlob {
+            source: SourceIndex(0),
+            path: RepositoryPath::from_str(&format!("system/{name}")).unwrap(),
+            sha256: Sha256Digest::of(&blob_bytes),
+            size: to_len(blob_bytes.len()),
+        },
+        edit: Some(Edit {
+            delta: Delta::File {
+                sha256: Sha256Digest::of(&delta_file),
+                size: to_len(delta_file.len()),
+            },
+            sha256: Sha256Digest::of(&installed),
+            size: to_len(installed.len()),
+        }),
+    };
+    UnfreeFile {
+        path: ImagePath::from_str(name).unwrap(),
+        content,
+        installed,
+        fetched: vec![blob_bytes, delta_file],
+    }
 }
 
 fn build_system_image() -> BuiltSystem {
@@ -82,30 +152,22 @@ fn build_system_image() -> BuiltSystem {
         .flat_map(|n| format!("line {n}\n").into_bytes())
         .collect();
     lines.truncate(40_000);
-    let unfree: Vec<_> = [
-        ("lines.txt", lines),
-        ("random.bin", incompressible(6000, 7)),
-        ("short.txt", b"a short file of the image\n".to_vec()),
-    ]
-    .into_iter()
-    .map(|(name, bytes)| {
-        let blob = SourceBlob {
-            source: SourceIndex(0),
-            path: RepositoryPath::from_str(&format!("system/{name}")).unwrap(),
-            sha256: Sha256Digest::of(&bytes),
-            size: to_len(bytes.len()),
-        };
-        let content = Content::Fetched { blob, edit: None };
-        (ImagePath::from_str(name).unwrap(), content, bytes)
-    })
-    .collect();
+    let unfree = vec![
+        build_edited_file("lines.txt", lines),
+        build_fetched_file("random.bin", incompressible(6000, 7)),
+        build_fetched_file("short.txt", b"a short file of the image\n".to_vec()),
+    ];
     let raw = raw_image(Rc::new(MemorySource::new(EXT4_IMAGE.to_vec()))).unwrap();
     let mut image = vec![0; usize::try_from(raw.len()).unwrap()];
     raw.read_at(0, &mut image).unwrap();
     let fills: Vec<_> = unfree
         .iter()
-        .map(|(path, content, bytes)| {
-            FileToFill::from_our_copy(path, content, Rc::new(MemorySource::new(bytes.clone())))
+        .map(|file| {
+            FileToFill::from_our_copy(
+                &file.path,
+                &file.content,
+                Rc::new(MemorySource::new(file.installed.clone())),
+            )
         })
         .collect();
     let masked = mask_unfree_data(Rc::new(MemorySource::new(image.clone())), &fills).unwrap();
@@ -224,7 +286,7 @@ fn build_release_images(images: &ImageBytes) -> BTreeMap<PartitionName, Image> {
                 unfree_files: system
                     .unfree
                     .iter()
-                    .map(|(path, content, _)| (path.clone(), content.clone()))
+                    .map(|file| (file.path.clone(), file.content.clone()))
                     .collect(),
             }),
         ),
@@ -286,6 +348,11 @@ pub(crate) fn build_test_release() -> TestRelease {
         modem,
         system,
     } = images;
+    let installed = system
+        .unfree
+        .iter()
+        .map(|file| (Sha256Digest::of(&file.installed), file.installed.clone()))
+        .collect();
     let files = [
         boot,
         dtbo,
@@ -294,7 +361,7 @@ pub(crate) fn build_test_release() -> TestRelease {
         signed.metadata_file.clone(),
     ]
     .into_iter()
-    .chain(system.unfree.into_iter().map(|(_, _, bytes)| bytes))
+    .chain(system.unfree.into_iter().flat_map(|file| file.fetched))
     .map(|bytes| (Sha256Digest::of(&bytes), bytes))
     .collect();
     TestRelease {
@@ -302,6 +369,7 @@ pub(crate) fn build_test_release() -> TestRelease {
         payload: signed.payload,
         metadata_file: signed.metadata_file,
         files,
+        installed,
     }
 }
 

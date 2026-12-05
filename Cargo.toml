@@ -52,6 +52,7 @@ open-payload = { path = "crates/open-payload" }
 payload-server = { path = "crates/payload-server" }
 release-sources = { path = "crates/release-sources" }
 running-build = { path = "crates/running-build" }
+running-slot = { path = "crates/running-slot" }
 update-core = { path = "crates/update-core" }
 
 [workspace.lints.clippy]

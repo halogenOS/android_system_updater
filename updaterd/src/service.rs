@@ -14,11 +14,11 @@ use open_payload::{
 };
 use release::ReleaseTag;
 use tokio::runtime::Handle;
-use update_core::PoisonTolerantMutex;
+use update_core::{DownloadProgress, PoisonTolerantMutex};
 
 use crate::interface::{
-    convert_channel_releases, convert_end_failure_to_status, convert_local_fault,
-    convert_payload_location, convert_problem, read_channel,
+    convert_channel_releases, convert_download_progress, convert_end_failure_to_status,
+    convert_local_fault, convert_payload_location, convert_problem, read_channel,
 };
 
 pub(crate) struct UpdaterService {
@@ -148,6 +148,15 @@ impl PayloadListener for BinderListener {
             self.0
                 .onRetrying(&convert_problem(retried), i64::from(failed_tries)),
         );
+    }
+
+    fn on_progress(&self, progress: DownloadProgress) {
+        match convert_download_progress(progress) {
+            Ok((downloaded, total)) => report(self.0.onProgress(downloaded, total)),
+            Err(invalid) => log::warn!(
+                "the download progress of the payload is beyond the interface: {invalid:?}"
+            ),
+        }
     }
 
     fn on_failed(&self, failure: &open_payload::Problem) {

@@ -70,6 +70,6 @@ fn a_metadata_file_longer_than_the_limit_fails_the_session_before_any_fetch() {
         heard.failures
     );
     drop(heard);
-    assert!(pieces.log().started.is_empty());
+    assert_eq!(pieces.log().started, Vec::<Sha256Digest>::new());
     running.close();
 }

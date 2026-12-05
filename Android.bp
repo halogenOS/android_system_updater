@@ -32,3 +32,24 @@ aidl_interface {
         },
     },
 }
+
+aidl_interface {
+    name: "custom.runningslot",
+    unstable: true,
+    srcs: ["aidl/custom/runningslot/*.aidl"],
+    local_include_dir: "aidl",
+    backend: {
+        cpp: {
+            enabled: false,
+        },
+        ndk: {
+            enabled: false,
+        },
+        java: {
+            enabled: false,
+        },
+        rust: {
+            enabled: true,
+        },
+    },
+}

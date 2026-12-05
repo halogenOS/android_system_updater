@@ -9,6 +9,7 @@
 
 mod build_properties;
 mod interface;
+mod running_slot;
 mod service;
 #[cfg(debuggable)]
 mod shell;

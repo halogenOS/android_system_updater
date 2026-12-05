@@ -16,6 +16,7 @@ use futures::stream::{self, BoxStream, SelectAll};
 use tokio::sync::watch;
 use tokio::task::{AbortHandle, JoinError, JoinSet};
 
+use crate::download::DownloadTally;
 use crate::fetch::{ReadableBytes, Restarts, WriterStart, fetch_into_store, with_storage_needed};
 use crate::piece::ImageInput;
 use crate::plan::PayloadPlan;
@@ -117,6 +118,7 @@ impl<P: Send + Sync + 'static, D: Send + Sync + 'static> Window<P, D> {
         plan: Arc<PayloadPlan>,
         work: SessionWork,
         mut requests: mpsc::Receiver<WindowMessage<P, D>>,
+        mut downloads: watch::Receiver<DownloadTally>,
     ) {
         let mut window = Self {
             context,
@@ -144,6 +146,11 @@ impl<P: Send + Sync + 'static, D: Send + Sync + 'static> Window<P, D> {
                     Self::is_ready
                 }
                 Some(()) = window.readable_changes.next() => Self::are_bytes_readable,
+                Ok(()) = downloads.changed() => {
+                    let progress = downloads.borrow_and_update().progress();
+                    window.context.listener.on_download_progress(progress);
+                    continue;
+                }
                 Some(joined) = window.fetches.join_next() => {
                     window.handle_finished_fetch(joined);
                     Self::is_ready

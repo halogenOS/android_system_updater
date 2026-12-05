@@ -10,6 +10,7 @@ mod care_map;
 mod causes;
 mod channel;
 mod check;
+mod download;
 mod download_retries;
 mod failure;
 #[cfg(any(test, feature = "testing"))]
@@ -35,16 +36,17 @@ mod window;
 mod work;
 
 pub use care_map::care_map;
-pub use causes::walk_causes;
+pub use causes::{join_causes, walk_causes};
 pub use channel::{Channel, UnknownChannel};
 pub use check::{
     CheckOutcome, JudgedRelease, OpenRefusal, ReadFailure, check, read_offered_release,
 };
+pub use download::DownloadProgress;
 pub use failure::{PieceFailure, SessionFailure};
 pub use feed::{FeedBound, FeedFailure, PublishedRelease, ReleaseFeed};
 pub use keyed_locks::KeyedLocks;
 pub use offered::OfferedRelease;
-pub use piece::{Piece, compute_download_size};
+pub use piece::{Piece, compute_download_size, compute_needed_download_size};
 pub use plan::{OperationFault, PlanFault};
 pub use poison_tolerant_mutex::PoisonTolerantMutex;
 pub use running_build::{CertificateDer, PartitionBuildTimes, PartitionTimeError, RunningBuild};

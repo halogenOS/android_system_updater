@@ -46,14 +46,18 @@ fn with_manifest(
 
 fn read_plan_fault(test: &TestRelease, edit: impl FnOnce(&mut DeltaArchiveManifest)) -> PlanFault {
     let (release, metadata_file) = with_manifest(test, edit);
-    PayloadPlan::new(&build_offered_release(&release), &metadata_file).unwrap_err()
+    PayloadPlan::new(&build_offered_release(&release), &metadata_file, &|_| false).unwrap_err()
 }
 
 #[test]
 fn the_plan_lays_out_the_payload_that_the_signing_run_wrote() {
     let test = build_test_release();
-    let plan =
-        PayloadPlan::new(&build_offered_release(&test.release), &test.metadata_file).unwrap();
+    let plan = PayloadPlan::new(
+        &build_offered_release(&test.release),
+        &test.metadata_file,
+        &|_| false,
+    )
+    .unwrap();
     assert_eq!(plan.facts().size, to_len(test.payload.len()));
     let partitions: Vec<_> = plan
         .images()
@@ -103,7 +107,11 @@ fn a_metadata_file_of_another_hash_is_refused() {
     let mut metadata_file = test.metadata_file.clone();
     metadata_file[30] ^= 1;
     assert!(matches!(
-        PayloadPlan::new(&build_offered_release(&test.release), &metadata_file),
+        PayloadPlan::new(
+            &build_offered_release(&test.release),
+            &metadata_file,
+            &|_| false
+        ),
         Err(PlanFault::MetadataFileDiffers)
     ));
 }
@@ -229,8 +237,12 @@ fn a_signed_partition_version_other_than_the_listed_build_time_is_refused() {
 #[test]
 fn the_images_that_update_engine_waits_for_set_the_download_retries() {
     let test = build_test_release();
-    let plan =
-        PayloadPlan::new(&build_offered_release(&test.release), &test.metadata_file).unwrap();
+    let plan = PayloadPlan::new(
+        &build_offered_release(&test.release),
+        &test.metadata_file,
+        &|_| false,
+    )
+    .unwrap();
     let waited = plan
         .images()
         .iter()
@@ -241,4 +253,110 @@ fn the_images_that_update_engine_waits_for_set_the_download_retries() {
     );
     assert!(matches!(plan.images()[2].input, ImageInput::Waited(_)));
     assert!(matches!(plan.images()[3].input, ImageInput::Built { .. }));
+}
+
+fn plan_with(test: &TestRelease, holds: &dyn Fn(&Piece) -> bool) -> PayloadPlan {
+    PayloadPlan::new(
+        &build_offered_release(&test.release),
+        &test.metadata_file,
+        holds,
+    )
+    .unwrap()
+}
+
+fn find_built_system(test: &TestRelease) -> &release::BuiltImage {
+    test.release.parts().images[&"system".parse().unwrap()]
+        .built()
+        .unwrap()
+}
+
+fn list_planned_pieces(plan: &PayloadPlan, image: usize) -> BTreeSet<Piece> {
+    plan.images()[image]
+        .input
+        .pieces()
+        .iter()
+        .copied()
+        .collect()
+}
+
+#[test]
+fn a_built_image_plans_each_unfree_file_as_installed_when_a_source_holds_it() {
+    let test = build_test_release();
+    let installed: BTreeSet<Piece> = test
+        .installed
+        .values()
+        .map(|bytes| crate::test_pieces::build_piece(bytes))
+        .collect();
+    let plan = plan_with(&test, &|piece| installed.contains(piece));
+    let built = find_built_system(&test);
+    let expected: BTreeSet<Piece> = std::iter::once(Piece::from(built.free_bytes))
+        .chain(installed.iter().copied())
+        .collect();
+    assert_eq!(list_planned_pieces(&plan, 3), expected);
+}
+
+#[test]
+fn a_built_image_plans_the_fetched_and_delta_files_of_an_unfree_file_that_no_source_holds() {
+    let test = build_test_release();
+    let plan = plan_with(&test, &|_| false);
+    let built = find_built_system(&test);
+    let expected: BTreeSet<Piece> = std::iter::once(Piece::from(built.free_bytes))
+        .chain(
+            built
+                .unfree_files
+                .values()
+                .flat_map(release::Content::fetched_files)
+                .map(Piece::from),
+        )
+        .collect();
+    let edited = built
+        .unfree_files
+        .values()
+        .find(|content| content.edit().is_some())
+        .unwrap();
+    assert!(!expected.contains(&Piece::installed(edited)));
+    assert_eq!(list_planned_pieces(&plan, 3), expected);
+}
+
+#[test]
+fn a_built_image_plans_each_unfree_file_by_whether_its_own_installed_file_is_held() {
+    let test = build_test_release();
+    let built = find_built_system(&test);
+    let edited = built
+        .unfree_files
+        .values()
+        .find(|content| content.edit().is_some())
+        .unwrap();
+    let held = Piece::installed(edited);
+    let plan = plan_with(&test, &|piece| *piece == held);
+    let planned = list_planned_pieces(&plan, 3);
+    assert!(planned.contains(&held));
+    assert!(
+        edited
+            .fetched_files()
+            .map(Piece::from)
+            .all(|fetched| !planned.contains(&fetched))
+    );
+    let others = built
+        .unfree_files
+        .values()
+        .filter(|content| content.edit().is_none());
+    assert!(
+        others
+            .map(Piece::installed)
+            .all(|piece| planned.contains(&piece))
+    );
+}
+
+#[test]
+fn images_delivered_whole_plan_their_image_whatever_the_sources_hold() {
+    let test = build_test_release();
+    let holding_all = plan_with(&test, &|_| true);
+    let holding_none = plan_with(&test, &|_| false);
+    for image in 0..3 {
+        assert_eq!(
+            holding_all.images()[image].input,
+            holding_none.images()[image].input
+        );
+    }
 }

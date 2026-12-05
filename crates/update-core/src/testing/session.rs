@@ -12,13 +12,15 @@ use release::Release;
 use super::build_offered_release;
 use super::pieces::MemoryPieces;
 use crate::{
-    PayloadFacts, Piece, PieceStore, RangeOut, Session, SessionFailure, SessionListener, StreamStop,
+    DownloadProgress, PayloadFacts, Piece, PieceSource, PieceStore, RangeOut, Session,
+    SessionFailure, SessionListener, StreamStop,
 };
 
 #[derive(Debug, Default)]
 pub(crate) struct Heard {
     pub(crate) ready: Option<PayloadFacts>,
     pub(crate) failures: Vec<SessionFailure<String, String>>,
+    pub(crate) progress: Vec<DownloadProgress>,
 }
 
 #[derive(Default)]
@@ -31,6 +33,20 @@ impl RecordingListener {
     fn record(&self, change: impl FnOnce(&mut Heard)) {
         change(&mut self.heard.lock().unwrap());
         self.changed.notify_all();
+    }
+
+    /// The download progress reported so far, once `reached` holds for it.
+    pub(crate) fn wait_for_progress(
+        &self,
+        reached: impl Fn(&[DownloadProgress]) -> bool,
+    ) -> Vec<DownloadProgress> {
+        self.changed
+            .wait_while(self.heard.lock().unwrap(), |heard| {
+                !reached(&heard.progress)
+            })
+            .unwrap()
+            .progress
+            .clone()
     }
 
     pub(crate) fn wait_for_outcome(&self) -> Option<PayloadFacts> {
@@ -50,6 +66,10 @@ impl SessionListener<String, String> for RecordingListener {
     }
 
     fn on_retrying(&self, _piece: &Piece, _problem: &String, _failed_tries: u32) {}
+
+    fn on_download_progress(&self, progress: DownloadProgress) {
+        self.record(|heard| heard.progress.push(progress));
+    }
 
     fn on_failed(&self, failure: SessionFailure<String, String>) {
         self.record(|heard| heard.failures.push(failure));
@@ -81,12 +101,20 @@ pub(crate) struct RunningSession {
 
 impl RunningSession {
     pub(crate) fn open(release: &Release, root: &Path, pieces: &Arc<MemoryPieces>) -> Self {
+        Self::open_with_sources(release, root, vec![Box::new(Arc::clone(pieces))])
+    }
+
+    /// A session of `release` that fetches from `sources` in their order.
+    pub(crate) fn open_with_sources(
+        release: &Release,
+        root: &Path,
+        sources: Vec<Box<dyn PieceSource<String, String>>>,
+    ) -> Self {
         let offered = build_offered_release(release);
         let store = PieceStore::open(root, offered.payload().sha256).unwrap();
         let listener = Arc::new(RecordingListener::default());
         let reported: Arc<dyn SessionListener<String, String>> = listener.clone();
-        let (session, run) =
-            Session::open(offered, store, vec![Box::new(Arc::clone(pieces))], reported);
+        let (session, run) = Session::open(offered, store, sources, reported);
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let work = runtime.spawn(run);
         Self {

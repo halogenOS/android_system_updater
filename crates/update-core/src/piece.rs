@@ -4,7 +4,8 @@
 use std::collections::BTreeSet;
 
 use release::{
-    BuiltImage, FetchedFile, FileFacts, Image, ImageDelivery, PartitionName, Release, WrittenImage,
+    BuiltImage, Content, FetchedFile, FileFacts, Image, ImageDelivery, PartitionName, Release,
+    WrittenImage, payload_images,
 };
 use sha256::Sha256Digest;
 
@@ -36,6 +37,17 @@ impl From<WrittenImage> for Piece {
     }
 }
 
+impl Piece {
+    /// The file that `content` installs in its image, as the running slot holds it.
+    #[must_use]
+    pub fn installed(content: &Content) -> Self {
+        Self {
+            sha256: content.sha256(),
+            size: content.size(),
+        }
+    }
+}
+
 impl From<Piece> for FileFacts {
     fn from(piece: Piece) -> Self {
         Self {
@@ -56,14 +68,21 @@ pub(crate) enum ImageInput {
 }
 
 impl ImageInput {
-    pub(crate) fn of(partition: &PartitionName, image: &Image) -> Option<Self> {
+    /// The input of `image` for `partition`. An unfree file of a built image is planned as its
+    /// installed file when `holds` says that a source has it, and as the files fetched for it
+    /// otherwise.
+    pub(crate) fn of(
+        partition: &PartitionName,
+        image: &Image,
+        holds: &dyn Fn(&Piece) -> bool,
+    ) -> Option<Self> {
         let mut pieces = image.pieces(partition).map(Piece::from);
         Some(match image.delivery() {
             ImageDelivery::Streamed => Self::Streamed(pieces.next()?),
             ImageDelivery::Waited => Self::Waited(pieces.next()?),
             ImageDelivery::Built(built) => Self::Built {
                 image: built.clone(),
-                pieces: pieces.collect::<BTreeSet<_>>().into_iter().collect(),
+                pieces: plan_built_pieces(built, holds),
             },
         })
     }
@@ -85,14 +104,52 @@ impl ImageInput {
     }
 }
 
+/// The pieces of a built image, each once and in order: its free bytes, and for each unfree file
+/// the installed file when `holds` says that a source has it, else the files fetched for it.
+fn plan_built_pieces(built: &BuiltImage, holds: &dyn Fn(&Piece) -> bool) -> Vec<Piece> {
+    let free_bytes = Piece::from(built.free_bytes);
+    let unfree = built.unfree_files.values().flat_map(|content| {
+        let installed = Piece::installed(content);
+        if holds(&installed) {
+            vec![installed]
+        } else {
+            content.fetched_files().map(Piece::from).collect()
+        }
+    });
+    std::iter::once(free_bytes)
+        .chain(unfree)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// The bytes that the payload of `release` is made from, each piece counted once, with the
 /// metadata file of the payload when the release lists one: what updaterd fetches for it when it
 /// has none of its pieces.
 #[must_use]
 pub fn compute_download_size(release: &Release) -> u64 {
-    release
-        .payload_pieces()
-        .map(Piece::from)
+    compute_needed_download_size(release, &|_| false)
+}
+
+/// The bytes that updaterd downloads for the payload of `release` when it has none of its pieces
+/// stored, and the pieces for which `holds` is true are read on the phone instead: each piece
+/// counted once, with the metadata file of the payload when the release lists one. An unfree file
+/// of a built image whose installed file `holds` lists counts neither its installed file nor
+/// the files fetched for it.
+#[must_use]
+pub fn compute_needed_download_size(release: &Release, holds: &dyn Fn(&Piece) -> bool) -> u64 {
+    let parts = release.parts();
+    let metadata = parts
+        .package
+        .uncompressed_payload
+        .iter()
+        .map(|payload| Piece::from(payload.metadata_file));
+    let images = payload_images(&parts.images, &parts.package.partitions)
+        .filter_map(|(partition, image)| ImageInput::of(partition, image, holds))
+        .flat_map(|input| input.pieces().to_vec());
+    metadata
+        .chain(images)
+        .filter(|piece| !holds(piece))
         .collect::<BTreeSet<_>>()
         .iter()
         .map(|piece| piece.size)
@@ -113,5 +170,50 @@ mod tests {
             .map(|file| byte_io::to_len(file.len()))
             .sum();
         assert_eq!(compute_download_size(&test.release), listed);
+    }
+
+    fn find_edited_content(release: &Release) -> &Content {
+        release.parts().images[&"system".parse().unwrap()]
+            .built()
+            .unwrap()
+            .unfree_files
+            .values()
+            .find(|content| content.edit().is_some())
+            .unwrap()
+    }
+
+    #[test]
+    fn the_needed_download_size_leaves_out_the_fetched_files_of_a_held_installed_file() {
+        let test = build_test_release();
+        let edited = find_edited_content(&test.release);
+        let held = Piece::installed(edited);
+        let fetched: u64 = edited.fetched_files().map(|file| file.size).sum();
+        assert_eq!(
+            compute_needed_download_size(&test.release, &|piece| *piece == held),
+            compute_download_size(&test.release) - fetched
+        );
+    }
+
+    #[test]
+    fn the_needed_download_size_leaves_out_a_held_whole_image() {
+        let test = build_test_release();
+        let boot = &test.release.parts().images[&"boot".parse().unwrap()];
+        let held = Piece {
+            sha256: boot.sha256(),
+            size: boot.size(),
+        };
+        assert_eq!(
+            compute_needed_download_size(&test.release, &|piece| *piece == held),
+            compute_download_size(&test.release) - boot.size()
+        );
+    }
+
+    #[test]
+    fn the_needed_download_size_with_nothing_held_is_the_download_size() {
+        let test = build_test_release();
+        assert_eq!(
+            compute_needed_download_size(&test.release, &|_| false),
+            compute_download_size(&test.release)
+        );
     }
 }

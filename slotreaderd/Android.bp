@@ -1,0 +1,24 @@
+// SPDX-FileCopyrightText: The halogenOS Project
+// SPDX-License-Identifier: GPL-3.0-only
+
+package {
+    default_applicable_licenses: ["system_updater_license"],
+}
+
+rust_binary {
+    name: "slotreaderd",
+    crate_name: "slotreaderd",
+    srcs: ["src/main.rs"],
+    edition: "2024",
+    system_ext_specific: true,
+    init_rc: ["slotreaderd.rc"],
+    prefer_rlib: true,
+    rustlibs: [
+        "custom.runningslot-rust",
+        "libandroid_logger",
+        "libbinder_rs",
+        "liblog_rust",
+        "librelease",
+        "librustutils",
+    ],
+}

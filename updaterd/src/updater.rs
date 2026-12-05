@@ -4,6 +4,7 @@
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use open_payload::{LocalFault, PayloadSetup, PublishedReleases, join_causes};
 use payload_server::PayloadServer;
@@ -12,6 +13,7 @@ use running_build::{BuildProperties, read_running_build};
 use update_core::{RunningBuild, run_blocking};
 
 use crate::build_properties::SystemProperties;
+use crate::running_slot::SlotReader;
 
 /// The GitHub repository, `account/repository`, in which the releases for this build are
 /// published.
@@ -29,12 +31,14 @@ pub(crate) async fn start(data: &Path) -> Result<PayloadSetup<PublishedReleases>
     let repository = read_release_repository()?;
     let running = read_running()?;
     let pages = data.join("feed");
-    let opener = run_blocking(move || PublishedReleases::connect(&repository, running, pages))
-        .await
-        .map_err(|failure| {
-            log::error!("the releases cannot be read: {}", join_causes(&failure));
-            failure.fault()
-        })?;
+    let opener = run_blocking(move || {
+        PublishedReleases::connect(&repository, running, pages, Arc::new(SlotReader::default()))
+    })
+    .await
+    .map_err(|failure| {
+        log::error!("the releases cannot be read: {}", join_causes(&failure));
+        failure.fault()
+    })?;
     let server = PayloadServer::start().await.map_err(|failure| {
         log::error!("the payload server cannot start: {}", join_causes(&failure));
         LocalFault::ServingFails

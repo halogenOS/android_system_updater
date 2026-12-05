@@ -45,6 +45,12 @@ pub trait PieceSource<P, D>: Send + Sync {
     fn delete_files_of_passed_piece(&self, _piece: &Piece) -> io::Result<()> {
         Ok(())
     }
+
+    /// Whether the source fetches its pieces over the network, so that their bytes count toward
+    /// the download of the session. A source that reads pieces on the phone answers `false`.
+    fn fetches_over_network(&self) -> bool {
+        true
+    }
 }
 
 /// Where a source reports each failed try of a transfer that it retries.
@@ -66,6 +72,8 @@ pub enum FetchFailure<P, D> {
     WriteRefused,
     /// The source failed to store bytes that it needs for the piece on the phone.
     Store(io::Error),
+    /// The source cannot read the bytes of the piece on the phone.
+    Unreadable(io::Error),
     /// A try failed with `after`, and the random source of the system failed to draw the pause
     /// before the next try.
     PauseNotDrawn {

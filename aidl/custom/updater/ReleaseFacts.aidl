@@ -9,7 +9,13 @@ import custom.updater.Verdict;
 parcelable ReleaseFacts {
     /** The security patch level of the release, YYYY-MM-DD, as Android writes it. */
     @utf8InCpp String securityPatchLevel;
-    /** The number of bytes to download when the phone has not stored any of the payload, each file counted once. */
+    /** The bytes of all files of the payload, each file counted once. */
+    long fullSize;
+    /**
+     * The bytes to download when the phone has not stored any of the payload, each file counted once. For the release
+     * offered by a check, the files that the running slot holds are left out; for every other release it equals
+     * `fullSize`.
+     */
     long downloadSize;
     /** Whether this phone may update to the release. */
     Verdict verdict;

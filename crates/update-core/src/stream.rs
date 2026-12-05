@@ -222,11 +222,13 @@ impl<P: Send + Sync + 'static, D: Send + Sync + 'static> Session<P, D> {
             ref range,
             ..
         } = *part;
-        let files = built
-            .fetched_files(&image.partition)
-            .map(|file| {
-                let opened: Rc<dyn ByteSource> = Rc::new(self.open_piece(Piece::from(file))?);
-                Ok((file.sha256, opened))
+        let files = image
+            .input
+            .pieces()
+            .iter()
+            .map(|piece| {
+                let opened: Rc<dyn ByteSource> = Rc::new(self.open_piece(*piece)?);
+                Ok((piece.sha256, opened))
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         let mut cutter = OperationCutter {

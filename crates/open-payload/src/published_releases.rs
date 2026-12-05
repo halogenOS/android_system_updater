@@ -5,7 +5,7 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use release::{Release, ReleaseTag, RepositoryName};
@@ -13,13 +13,15 @@ use release_sources::{
     AddressError, Difference, GitBlobs, GithubReleases, Host, HostDifference, HostProblem,
     HttpHost, PageCache, StockArchives, TlsSetupFailure, TrustRoots, TrustRootsFailure,
 };
+use running_slot::{PartitionOpener, RunningSlot};
+use sha256::Sha256Digest;
 use tokio::task::JoinHandle;
 use update_core::{
     Channel, CheckOutcome, NotOffered, OfferedRelease, OpenRefusal, PayloadFacts, PieceSource,
-    PieceStore, RunningBuild, Session, care_map, read_offered_release, run_blocking,
+    PieceStore, Reading, RunningBuild, Session, care_map, read_offered_release, run_blocking,
 };
 
-use crate::cause_chain::join_causes;
+use crate::join_causes;
 use crate::session_body::SessionBody;
 use crate::{InvalidRelease, LocalFault, PayloadSession, Problem, SessionOpener, SessionReporter};
 
@@ -28,11 +30,15 @@ use crate::{InvalidRelease, LocalFault, PayloadSession, Problem, SessionOpener, 
 const USER_AGENT: &str = "updaterd";
 
 /// The releases published for the running build in a GitHub repository, with the hosts that have
-/// the files of these releases.
+/// the files of these releases and the running slot, which holds the unchanged pieces.
 pub struct PublishedReleases {
     host: Arc<dyn Host>,
     feed: GithubReleases,
     running: RunningBuild,
+    running_slot: Arc<dyn PartitionOpener>,
+    /// Held while a store of pieces opens. The opening of a payload whose open was dropped keeps
+    /// running, and the store opened after it would otherwise be deleted by it.
+    store_opening: Arc<Mutex<()>>,
 }
 
 /// Why the releases of a repository cannot be read.
@@ -48,8 +54,9 @@ pub enum StartFailure {
 
 impl PublishedReleases {
     /// The releases for `running` published in `repository`, read over TLS with the certificate
-    /// authorities of the platform, with the pages of the list of releases stored in `pages`. It
-    /// blocks.
+    /// authorities of the platform, with the pages of the list of releases stored in `pages`.
+    /// The partitions of the running slot, opened with `running_slot`, provide the pieces that
+    /// they hold. It blocks.
     ///
     /// # Errors
     ///
@@ -59,6 +66,7 @@ impl PublishedReleases {
         repository: &RepositoryName,
         running: RunningBuild,
         pages: PathBuf,
+        running_slot: Arc<dyn PartitionOpener>,
     ) -> Result<Self, StartFailure> {
         let roots = TrustRoots::of_platform().map_err(StartFailure::TrustRoots)?;
         let host: Arc<dyn Host> =
@@ -69,16 +77,19 @@ impl PublishedReleases {
             host,
             feed,
             running,
+            running_slot,
+            store_opening: Arc::default(),
         })
     }
 
-    /// The releases in `channel` for the running build.
+    /// The releases in `channel` for the running build. The download size of the offered release
+    /// leaves out the pieces that the running slot holds, read and hashed for it.
     ///
     /// # Errors
     ///
     /// Fails when the releases cannot be read; updaterd logs the cause.
     pub async fn check(&self, channel: Channel) -> Result<CheckOutcome, Problem> {
-        update_core::check(&self.feed, channel, &self.running)
+        let outcome = update_core::check(&self.feed, channel, &self.running)
             .await
             .map_err(|failure| {
                 log::warn!(
@@ -86,16 +97,33 @@ impl PublishedReleases {
                     join_causes(&failure)
                 );
                 Problem::of_read(&failure, SystemTime::now())
-            })
+            })?;
+        let offered = outcome.offered().and_then(|judged| match &judged.reading {
+            Reading::Offered { release, .. } => Some(Arc::clone(release.release())),
+            Reading::NotOffered(_) => None,
+        });
+        Ok(match offered {
+            Some(release) => {
+                let slot = self.index_running_slot(&release).await;
+                outcome.with_offered_pieces_held(&|piece| slot.holds(piece))
+            }
+            None => outcome,
+        })
+    }
+
+    async fn index_running_slot(&self, release: &Release) -> RunningSlot {
+        RunningSlot::index(release, Arc::clone(&self.running_slot)).await
     }
 
     fn build_piece_sources(
         &self,
         tag: &ReleaseTag,
         release: &Arc<Release>,
+        running_slot: RunningSlot,
         stock_folder: PathBuf,
     ) -> Result<Vec<Box<dyn PieceSource<HostProblem, Difference>>>, AddressError> {
         Ok(vec![
+            Box::new(running_slot),
             Box::new(self.feed.build_assets(tag, release)),
             Box::new(GitBlobs::new(Arc::clone(&self.host), release)?),
             Box::new(StockArchives::new(
@@ -129,10 +157,12 @@ impl SessionOpener for PublishedReleases {
     ) -> Result<ReleaseSession, Problem> {
         let root = pieces.to_path_buf();
         let payload = offered.payload().sha256;
+        let store_opening = Arc::clone(&self.store_opening);
         let (store, stock_folder) = run_blocking(move || {
-            let store = PieceStore::open(&root, payload)?;
-            let stock_folder = store.create_scratch_dir()?;
-            Ok::<_, io::Error>((store, stock_folder))
+            let opening = store_opening.lock().unwrap_or_else(PoisonError::into_inner);
+            let opened = open_store(&root, payload);
+            drop(opening);
+            opened
         })
         .await
         .map_err(|failure| {
@@ -140,8 +170,9 @@ impl SessionOpener for PublishedReleases {
             Problem::LocalFault(LocalFault::StorageFails)
         })?;
         let release = Arc::clone(offered.release());
+        let running_slot = self.index_running_slot(&release).await;
         let sources = self
-            .build_piece_sources(&tag, &release, stock_folder)
+            .build_piece_sources(&tag, &release, running_slot, stock_folder)
             .map_err(|failure| {
                 log::warn!(
                     "a file of the release does not have an address: {}",
@@ -156,6 +187,14 @@ impl SessionOpener for PublishedReleases {
             release,
         })
     }
+}
+
+/// The store of the pieces of `payload` in `root`, with the folder in which the stock sources
+/// store their files.
+fn open_store(root: &Path, payload: Sha256Digest) -> io::Result<(PieceStore, PathBuf)> {
+    let store = PieceStore::open(root, payload)?;
+    let stock_folder = store.create_scratch_dir()?;
+    Ok((store, stock_folder))
 }
 
 fn log_refusal(tag: ReleaseTag, refusal: &OpenRefusal<HostProblem, HostDifference>) {

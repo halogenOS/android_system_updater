@@ -395,7 +395,7 @@ async fn a_long_body_written_in_records_arrives_whole_over_tls() {
         .get(HostRequest::file(&build_tls_address(port)))
         .await
         .unwrap();
-    assert!(read_body_bytes(response).await == body);
+    assert!(read_body_bytes(response).await == body, "the body differs");
     serving.join().unwrap();
 }
 

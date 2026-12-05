@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::cmp::Reverse;
+use std::cmp::{Ordering, Reverse};
 use std::error::Error;
 use std::fmt;
 
@@ -10,7 +10,7 @@ use release::ReleaseTag;
 use crate::offered::OfferedRelease;
 use crate::verdict::read_release;
 use crate::{
-    Channel, FeedBound, FeedFailure, InvalidRelease, NotOffered, PartitionTimeError,
+    Channel, FeedBound, FeedFailure, InvalidRelease, NotOffered, PartitionTimeError, Piece,
     PublishedRelease, Reading, ReleaseFeed, RunningBuild,
 };
 
@@ -29,6 +29,9 @@ pub struct JudgedRelease {
 pub struct CheckOutcome {
     /// The releases read, newest first.
     pub judged: Vec<JudgedRelease>,
+    /// The tag of the release of the running build, in any channel; none when the feed does not
+    /// publish it for the device or when it cannot be read.
+    pub running: Option<ReleaseTag>,
 }
 
 impl CheckOutcome {
@@ -44,6 +47,30 @@ impl CheckOutcome {
         self.judged
             .iter()
             .find(|judged| judged.reading.is_offered())
+    }
+
+    /// The outcome with the download size of the offered release counting the pieces for which
+    /// `holds` is true as read on the phone.
+    #[must_use]
+    pub fn with_offered_pieces_held(self, holds: &dyn Fn(&Piece) -> bool) -> Self {
+        let judged = self
+            .judged
+            .into_iter()
+            .map(|judged| match judged.reading {
+                Reading::Offered { release, summary } => JudgedRelease {
+                    reading: Reading::Offered {
+                        summary: summary.with_pieces_held(release.release(), holds),
+                        release,
+                    },
+                    published: judged.published,
+                },
+                reading @ Reading::NotOffered(_) => JudgedRelease {
+                    reading,
+                    published: judged.published,
+                },
+            })
+            .collect();
+        Self { judged, ..self }
     }
 }
 
@@ -75,7 +102,9 @@ impl<P: Error + 'static, D: Error + 'static> Error for ReadFailure<P, D> {
 }
 
 /// Walks the releases in `channel` for the device of `running`, newest first, and reads each
-/// manifest until one is offered or one is not newer than `running`.
+/// manifest until one is offered or one is not newer than `running`. Then it finds the release of
+/// the running build among the releases for the device in every channel, which reads one more
+/// manifest when the walk did not read it.
 ///
 /// # Errors
 ///
@@ -87,12 +116,17 @@ pub async fn check<P, D>(
     channel: Channel,
     running: &RunningBuild,
 ) -> Result<CheckOutcome, ReadFailure<P, D>> {
-    let mut candidates: Vec<_> = feed
+    let published: Vec<_> = feed
         .read_published_since(FeedBound::PublishedAfter(running.built_at))
         .await
         .map_err(ReadFailure::Feed)?
         .into_iter()
-        .filter(|release| release.device == running.device && channel.accepts(release.tag.kind))
+        .filter(|release| release.device == running.device)
+        .collect();
+    let mut candidates: Vec<_> = published
+        .iter()
+        .filter(|release| channel.accepts(release.tag.kind))
+        .cloned()
         .collect();
     candidates.sort_by_key(|release| Reverse(release.tag));
     let mut judged = Vec::new();
@@ -104,7 +138,55 @@ pub async fn check<P, D>(
             break;
         }
     }
-    Ok(CheckOutcome { judged })
+    let running_tag = find_running_release(feed, running, published, &judged).await;
+    Ok(CheckOutcome {
+        judged,
+        running: running_tag,
+    })
+}
+
+/// The tag of the release whose manifest lists the build time of `running`, among `published`,
+/// the releases for its device in every channel. A release read by the walk, in `judged`, is not
+/// read again. Otherwise the releases are read oldest first, since the release of the running
+/// build is published soon after the build, and the search stops at the first release built
+/// after `running`: a tag orders releases by their build time. A manifest that cannot be read
+/// ends the search without a tag, logged, so that the outcome of the walk stays usable.
+async fn find_running_release<P, D>(
+    feed: &dyn ReleaseFeed<P, D>,
+    running: &RunningBuild,
+    mut published: Vec<PublishedRelease>,
+    judged: &[JudgedRelease],
+) -> Option<ReleaseTag> {
+    if let Some(found) = judged
+        .iter()
+        .find(|judged| judged.reading.built_at() == Some(running.built_at))
+    {
+        return Some(found.published.tag);
+    }
+    published.retain(|release| {
+        judged
+            .iter()
+            .all(|judged| judged.published.tag != release.tag)
+    });
+    published.sort_by_key(|release| release.tag);
+    for release in published {
+        let built_at = match judge_published_release(feed, running, &release).await {
+            Ok(reading) => reading.built_at(),
+            Err(failure) => {
+                log::warn!(
+                    "the release {} cannot be compared with the running build: {failure}",
+                    release.tag
+                );
+                return None;
+            }
+        };
+        match built_at.map(|time| time.seconds().cmp(&running.built_at.seconds())) {
+            Some(Ordering::Equal) => return Some(release.tag),
+            Some(Ordering::Greater) => return None,
+            Some(Ordering::Less) | None => {}
+        }
+    }
+    None
 }
 
 async fn judge_published_release<P, D>(

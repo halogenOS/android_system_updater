@@ -66,7 +66,7 @@ async fn a_file_arrives_whole() {
     let content = build_bytes(5000, 1);
     let (fetched, retries) = fetch(HostedFile::of(&content), 0).await;
     fetched.unwrap();
-    assert!(retries.is_empty());
+    assert_eq!(retries, Vec::<u32>::new());
 }
 
 #[tokio::test]
@@ -125,7 +125,7 @@ async fn a_missing_file_is_refused_without_retry() {
         Err(FetchFailure::Refused(HostProblem { failure, .. }))
             if failure.status() == Some(StatusCode::NOT_FOUND)
     ));
-    assert!(retries.tries().is_empty());
+    assert_eq!(retries.tries(), Vec::<u32>::new());
 }
 
 #[tokio::test]
@@ -145,7 +145,7 @@ async fn a_file_shorter_than_listed_differs() {
 async fn a_range_past_the_end_of_the_file_is_refused_as_a_range() {
     let (fetched, _, retries) = run_transfer(HostedFile::of(&build_bytes(300, 9)), 500, 300).await;
     assert!(matches!(fetched, Err(FetchFailure::RangeRefused(_))));
-    assert!(retries.is_empty());
+    assert_eq!(retries, Vec::<u32>::new());
 }
 
 #[tokio::test]

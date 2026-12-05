@@ -168,7 +168,10 @@ async fn a_file_of_an_image_in_an_image_archive_is_read_from_the_extracted_image
     let folder = TempDir::new().unwrap();
     let archives = build_archives(build_firmware_host(&parts), &release, &folder);
     let piece = build_piece(&file_content());
-    assert!(fetch_piece(&archives, &file_content(), 0).await.unwrap() == file_content());
+    assert!(
+        fetch_piece(&archives, &file_content(), 0).await.unwrap() == file_content(),
+        "the fetched bytes differ"
+    );
 
     archives.delete_files_of_passed_piece(&piece).unwrap();
 
@@ -186,12 +189,21 @@ async fn a_passed_piece_fetched_again_keeps_its_firmware_until_it_is_passed_agai
     let folder = TempDir::new().unwrap();
     let archives = build_archives(build_firmware_host(&parts), &release, &folder);
     let (file, image) = (build_piece(&file_content()), build_piece(&modem));
-    assert!(fetch_piece(&archives, &file_content(), 0).await.unwrap() == file_content());
-    assert!(fetch_piece(&archives, &modem, 0).await.unwrap() == modem);
+    assert!(
+        fetch_piece(&archives, &file_content(), 0).await.unwrap() == file_content(),
+        "the fetched bytes differ"
+    );
+    assert!(
+        fetch_piece(&archives, &modem, 0).await.unwrap() == modem,
+        "the fetched bytes differ"
+    );
 
     archives.delete_files_of_passed_piece(&image).unwrap();
     assert!(archives.holds(&image));
-    assert!(fetch_piece(&archives, &modem, 0).await.unwrap() == modem);
+    assert!(
+        fetch_piece(&archives, &modem, 0).await.unwrap() == modem,
+        "the fetched bytes differ"
+    );
     archives.delete_files_of_passed_piece(&file).unwrap();
 
     assert_eq!(
@@ -217,7 +229,10 @@ async fn the_scratch_space_of_pieces_counts_each_firmware_file_and_extracted_ima
     let firmware_len: u64 = parts.iter().map(|(file, _)| file.size).sum();
     assert_eq!(archives.compute_scratch_needed(&pieces), firmware_len);
 
-    assert!(fetch_piece(&archives, &file_content(), 0).await.unwrap() == file_content());
+    assert!(
+        fetch_piece(&archives, &file_content(), 0).await.unwrap() == file_content(),
+        "the fetched bytes differ"
+    );
     let extracted = archives.pieces[&pieces[0]].extracted_image().unwrap();
     std::fs::remove_file(&extracted.path).unwrap();
 
@@ -243,8 +258,8 @@ async fn fetches_at_once_of_a_file_of_one_extracted_image_extract_it_one_after_t
         fetch_piece(&archives, &wanted, 0)
     );
 
-    assert!(first.unwrap() == wanted);
-    assert!(second.unwrap() == wanted);
+    assert!(first.unwrap() == wanted, "the fetched bytes differ");
+    assert!(second.unwrap() == wanted, "the fetched bytes differ");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -276,7 +291,10 @@ async fn an_extraction_whose_fetch_is_dropped_stops_and_leaves_no_partial_image(
     let folder = TempDir::new().unwrap();
     let archives = build_archives(build_firmware_host(&parts), &release, &folder);
     let wanted = file_content();
-    assert!(fetch_piece(&archives, &wanted, 0).await.unwrap() == wanted);
+    assert!(
+        fetch_piece(&archives, &wanted, 0).await.unwrap() == wanted,
+        "the fetched bytes differ"
+    );
     let stock = &archives.pieces[&build_piece(&wanted)];
     let image = stock.extracted_image().unwrap();
     std::fs::remove_file(&image.path).unwrap();

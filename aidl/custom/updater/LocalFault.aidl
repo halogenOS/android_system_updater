@@ -16,4 +16,6 @@ enum LocalFault {
     SERVING_FAILS,
     /** The certificate authorities of the platform cannot be read, or TLS cannot be set up. */
     TLS_SETUP_FAILS,
+    /** A copy of a release file on this phone, as in the running slot, cannot be read. */
+    LOCAL_COPY_UNREADABLE,
 }

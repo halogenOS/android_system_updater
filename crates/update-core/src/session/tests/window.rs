@@ -79,7 +79,10 @@ fn a_newer_request_supersedes_one_outside_the_window_and_passed_pieces_are_delet
         let waiting = scope.spawn(|| running.read(boot_start..boot_start + 10));
         let _boot_started = pieces.wait_for(|log| log.started.contains(&boot));
         let modem = running.read(modem_start..modem_start + 10).unwrap();
-        assert!(modem == test.payload[usize::try_from(modem_start).unwrap()..][..10]);
+        assert_eq!(
+            modem,
+            test.payload[usize::try_from(modem_start).unwrap()..][..10]
+        );
         waiting.join().unwrap()
     });
 
@@ -112,7 +115,10 @@ fn a_request_behind_the_window_fetches_its_pieces_again() {
         .read(second_operation..second_operation + 10)
         .unwrap();
 
-    assert!(again == test.payload[usize::try_from(second_operation).unwrap()..][..10]);
+    assert_eq!(
+        again,
+        test.payload[usize::try_from(second_operation).unwrap()..][..10]
+    );
     assert_eq!(pieces.log().started_of(boot), 2);
     running.close();
 }
@@ -211,7 +217,12 @@ fn the_window_starts_the_fetches_of_an_image_in_its_order_a_bounded_number_at_on
     let root = tempfile::tempdir().unwrap();
     let fetches_in_flight = u8::try_from(FETCHES_IN_FLIGHT).unwrap();
     let (release, files) = with_more_system_files(&test, fetches_in_flight);
-    let plan = PayloadPlan::new(&build_offered_release(&release), &test.metadata_file).unwrap();
+    let plan = PayloadPlan::new(
+        &build_offered_release(&release),
+        &test.metadata_file,
+        &|_| false,
+    )
+    .unwrap();
     let system = plan.images().last().unwrap();
     let system_pieces: Vec<_> = system
         .input

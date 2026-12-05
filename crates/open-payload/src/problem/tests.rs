@@ -97,3 +97,19 @@ fn a_host_answer_carries_the_status_and_the_wait_asked_for_by_the_host() {
         assert_eq!(fault.answer, expected);
     }
 }
+
+#[test]
+fn a_piece_unreadable_on_the_phone_is_a_local_copy_that_cannot_be_read() {
+    let failure = SessionFailure::Piece {
+        piece: Piece {
+            sha256: Sha256Digest::of(b"vendor"),
+            size: 6,
+        },
+        failure: PieceFailure::Unreadable(io::ErrorKind::InvalidData.into()),
+    };
+
+    assert!(matches!(
+        Problem::of_session(&failure, SystemTime::UNIX_EPOCH),
+        Problem::LocalFault(LocalFault::LocalCopyUnreadable)
+    ));
+}

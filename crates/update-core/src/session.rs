@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::io;
 use std::mem;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
@@ -12,13 +13,17 @@ use futures::FutureExt;
 use futures::channel::mpsc;
 use futures::future::{AbortHandle, Abortable, BoxFuture};
 use sha256::Sha256Digest;
+use tokio::sync::watch;
 
+use crate::download::DownloadTally;
 use crate::fetch::{WriterStart, fetch_into_store, with_storage_needed};
 use crate::offered::OfferedRelease;
 use crate::plan::PayloadPlan;
 use crate::window::{Window, WindowMessage};
 use crate::work::{SessionWork, run_blocking};
-use crate::{Piece, PieceSource, PieceStore, PoisonTolerantMutex, SessionFailure};
+use crate::{
+    DownloadProgress, Piece, PieceSource, PieceStore, PoisonTolerantMutex, SessionFailure,
+};
 
 /// The longest metadata file read by a session into memory: the header, the manifest and the
 /// metadata signature of a payload. A product choice of the updater: the most memory spent on
@@ -42,6 +47,14 @@ pub struct PayloadFacts {
     pub metadata_size: u64,
     /// The `DOWNLOAD_RETRY` needed by the payload.
     pub download_retries: i32,
+    /// The bytes that the session downloads over the network for the payload: for the metadata
+    /// file of the payload and each piece of the plan, counted once, whose first source that has
+    /// it fetches over the network, the bytes of it that earlier sessions did not store. Pieces
+    /// read on the phone, as from the running slot, and bytes stored by earlier sessions do not
+    /// count, so on a phone without stored pieces it is the
+    /// [`compute_needed_download_size`](crate::compute_needed_download_size) of the release with
+    /// the pieces that the sources on the phone hold.
+    pub download_size: u64,
 }
 
 /// Where a session reports what happens to it.
@@ -50,6 +63,11 @@ pub trait SessionListener<P, D>: Send + Sync {
     fn on_ready(&self, payload: &PayloadFacts);
     /// The try `failed_tries` to fetch `piece` failed with `problem`, and the source tries again.
     fn on_retrying(&self, piece: &Piece, problem: &P, failed_tries: u32);
+    /// The session downloaded more of the bytes that it downloads over the network, as
+    /// [`DownloadProgress`] counts them. Reports start once the payload can be sent and come from
+    /// one task, in order. When bytes arrive faster than the listener takes reports, one report
+    /// covers all bytes since the report before.
+    fn on_download_progress(&self, progress: DownloadProgress);
     /// The session cannot send the payload, for the reason `failure`.
     fn on_failed(&self, failure: SessionFailure<P, D>);
 }
@@ -59,6 +77,7 @@ pub(crate) struct SessionContext<P, D> {
     pub(crate) store: PieceStore,
     pub(crate) sources: Vec<Box<dyn PieceSource<P, D>>>,
     pub(crate) listener: Arc<dyn SessionListener<P, D>>,
+    downloads: watch::Sender<DownloadTally>,
     undeleted: PoisonTolerantMutex<BTreeSet<Piece>>,
 }
 
@@ -66,6 +85,14 @@ impl<P, D> SessionContext<P, D> {
     pub(crate) fn source_of(&self, piece: &Piece) -> Option<&dyn PieceSource<P, D>> {
         self.source_index_of(piece)
             .map(|index| &*self.sources[index])
+    }
+
+    /// Counts the bytes of `piece` that the store now has, `stored_len`, toward the download of
+    /// the session. It does nothing for a piece not fetched over the network.
+    pub(crate) fn record_stored(&self, piece: &Piece, stored_len: u64) {
+        let _changed_or_not = self
+            .downloads
+            .send_if_modified(|tally| tally.record_stored(piece, stored_len));
     }
 
     fn source_index_of(&self, piece: &Piece) -> Option<usize> {
@@ -113,6 +140,7 @@ struct FilesKept;
 pub(crate) struct Prepared {
     pub(crate) plan: Arc<PayloadPlan>,
     pub(crate) metadata: Vec<u8>,
+    pub(crate) facts: PayloadFacts,
 }
 
 pub(crate) struct SessionShared<P, D> {
@@ -153,12 +181,14 @@ impl<P: Send + Sync + 'static, D: Send + Sync + 'static> Session<P, D> {
         listener: Arc<dyn SessionListener<P, D>>,
     ) -> (Self, SessionRun) {
         let (requests, received) = mpsc::channel(SHARED_REQUEST_SLOTS);
+        let (downloads, download_changes) = watch::channel(DownloadTally::default());
         let shared = Arc::new(SessionShared {
             context: Arc::new(SessionContext {
                 offered,
                 store,
                 sources,
                 listener,
+                downloads,
                 undeleted: PoisonTolerantMutex::default(),
             }),
             prepared: OnceLock::new(),
@@ -171,9 +201,10 @@ impl<P: Send + Sync + 'static, D: Send + Sync + 'static> Session<P, D> {
             match prepare(&context, &work).await {
                 Ok(prepared) => {
                     let plan = Arc::clone(&prepared.plan);
+                    let facts = prepared.facts;
                     let _set_only_here = run_shared.prepared.set(prepared);
-                    context.listener.on_ready(&plan.facts());
-                    Window::run(context, plan, work, received).await;
+                    context.listener.on_ready(&facts);
+                    Window::run(context, plan, work, received, download_changes).await;
                 }
                 Err(failure) => context.listener.on_failed(failure),
             }
@@ -214,6 +245,9 @@ async fn prepare<P: Send + Sync + 'static, D: Send + Sync + 'static>(
             limit: METADATA_FILE_LIMIT,
         });
     }
+    let metadata_before = count_network_pieces(context, BTreeSet::from([piece]), work)
+        .await
+        .map_err(SessionFailure::Store)?;
     fetch_into_store(context, piece, WriterStart::Resumed, None, work)
         .await
         .map_err(|failure| SessionFailure::Piece {
@@ -225,11 +259,47 @@ async fn prepare<P: Send + Sync + 'static, D: Send + Sync + 'static>(
         .run(move || read.store.read_exactly(&piece.sha256, 0, piece.size))
         .await
         .map_err(|source| SessionFailure::PieceUnreadable { piece, source })?;
-    let plan = PayloadPlan::new(&context.offered, &metadata).map_err(SessionFailure::Plan)?;
+    let plan = PayloadPlan::new(&context.offered, &metadata, &|piece| {
+        context.source_of(piece).is_some()
+    })
+    .map_err(SessionFailure::Plan)?;
+    let mut stored = count_network_pieces(context, plan.list_pieces(), work)
+        .await
+        .map_err(SessionFailure::Store)?;
+    stored.extend(metadata_before);
+    let tally = DownloadTally::new(stored).with_stored_whole(&piece);
+    let facts = plan.facts().with_download_size(tally.progress().total);
+    let _replaced_the_empty_tally = context.downloads.send_replace(tally);
     Ok(Prepared {
         plan: Arc::new(plan),
         metadata,
+        facts,
     })
+}
+
+/// Each of `pieces` whose first source that has it fetches over the network, with the bytes of
+/// it already stored.
+async fn count_network_pieces<P: Send + Sync + 'static, D: Send + Sync + 'static>(
+    context: &Arc<SessionContext<P, D>>,
+    pieces: BTreeSet<Piece>,
+    work: &SessionWork,
+) -> io::Result<BTreeMap<Piece, u64>> {
+    let fetched: Vec<Piece> = pieces
+        .into_iter()
+        .filter(|piece| {
+            context
+                .source_of(piece)
+                .is_some_and(PieceSource::fetches_over_network)
+        })
+        .collect();
+    let context = Arc::clone(context);
+    work.run(move || {
+        fetched
+            .into_iter()
+            .map(|piece| Ok((piece, context.store.stored_len(&piece)?)))
+            .collect()
+    })
+    .await
 }
 
 #[cfg(test)]

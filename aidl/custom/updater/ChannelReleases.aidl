@@ -11,4 +11,9 @@ parcelable ChannelReleases {
     @nullable ChannelRelease newest;
     /** The newest release offered to this phone; none without an offered release. */
     @nullable ChannelRelease offered;
+    /**
+     * The tag of the release that the phone runs, the published release built at the time of the running build; none
+     * when no release of the device was built at that time.
+     */
+    @nullable @utf8InCpp String runningTag;
 }

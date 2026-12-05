@@ -11,6 +11,8 @@ use crate::testing::{TestRelease, build_offered_release};
 
 #[path = "tests/open_failures.rs"]
 mod open_failures;
+#[path = "tests/phone_pieces.rs"]
+mod phone_pieces;
 #[path = "tests/resume.rs"]
 mod resume;
 #[path = "tests/unusable_reads.rs"]
@@ -23,8 +25,12 @@ fn compute_image_sha256(test: &TestRelease, partition: &str) -> Sha256Digest {
 }
 
 fn compute_image_start(test: &TestRelease, index: usize) -> u64 {
-    let plan =
-        PayloadPlan::new(&build_offered_release(&test.release), &test.metadata_file).unwrap();
+    let plan = PayloadPlan::new(
+        &build_offered_release(&test.release),
+        &test.metadata_file,
+        &|_| false,
+    )
+    .unwrap();
     plan.images()[index].start
 }
 

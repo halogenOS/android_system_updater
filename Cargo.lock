@@ -910,6 +910,7 @@ dependencies = [
  "payload-server",
  "release",
  "release-sources",
+ "running-slot",
  "sha256",
  "tempfile",
  "tokio",
@@ -1163,6 +1164,23 @@ dependencies = [
  "update-core",
  "zip",
  "zip-records",
+]
+
+[[package]]
+name = "running-slot"
+version = "0.1.0"
+dependencies = [
+ "byte-file",
+ "byte-io",
+ "fs-read",
+ "futures",
+ "log",
+ "release",
+ "sha256",
+ "sparse-image",
+ "tempfile",
+ "tokio",
+ "update-core",
 ]
 
 [[package]]

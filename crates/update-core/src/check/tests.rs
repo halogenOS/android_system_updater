@@ -249,3 +249,130 @@ fn the_payload_of_an_offered_release_opens_and_of_another_is_refused() {
         Err(OpenRefusal::NotPublished)
     ));
 }
+
+fn build_older_manifest() -> String {
+    build_test_release()
+        .build_changed_release(|parts| {
+            parts.package.facts.build.timestamp = (BUILT_AT - 2).try_into().unwrap();
+        })
+        .to_json()
+        .unwrap()
+}
+
+fn read_tags_read(feed: &TestFeed) -> Vec<u32> {
+    feed.read
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|tag| tag.built_at.day())
+        .collect()
+}
+
+#[test]
+fn the_release_of_the_running_build_read_by_the_walk_is_the_running_release() {
+    let manifests = build_manifests();
+    let feed = build_feed(vec![
+        (
+            build_published_release(10, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.not_newer),
+        ),
+        (
+            build_published_release(12, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.other_key),
+        ),
+    ]);
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    assert_eq!(outcome.running.map(|tag| tag.built_at.day()), Some(10));
+    assert_eq!(read_tags_read(&feed), [12, 10]);
+}
+
+#[test]
+fn the_release_of_the_running_build_behind_the_offered_release_is_read_once_more() {
+    let manifests = build_manifests();
+    let feed = build_feed(vec![
+        (
+            build_published_release(10, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.not_newer),
+        ),
+        (
+            build_published_release(12, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.offered),
+        ),
+    ]);
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    assert_eq!(read_day(outcome.offered()), 12);
+    assert_eq!(outcome.running.map(|tag| tag.built_at.day()), Some(10));
+    assert_eq!(read_tags_read(&feed), [12, 10]);
+}
+
+#[test]
+fn the_release_of_the_running_build_is_found_in_another_channel() {
+    let manifests = build_manifests();
+    let feed = build_feed(vec![
+        (
+            build_published_release(10, BuildKind::Release, DEVICE),
+            Manifest::Text(manifests.not_newer),
+        ),
+        (
+            build_published_release(12, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.offered),
+        ),
+    ]);
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    assert_eq!(outcome.running.map(|tag| tag.built_at.day()), Some(10));
+}
+
+#[test]
+fn the_search_for_the_running_release_stops_at_the_first_release_built_after_it() {
+    let manifests = build_manifests();
+    let feed = build_feed(vec![
+        (
+            build_published_release(9, BuildKind::Test, DEVICE),
+            Manifest::Text(build_older_manifest()),
+        ),
+        (
+            build_published_release(10, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.other_key),
+        ),
+        (
+            build_published_release(11, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.offered.clone()),
+        ),
+        (
+            build_published_release(12, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.offered),
+        ),
+    ]);
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    assert_eq!(outcome.running, None);
+    assert_eq!(read_tags_read(&feed), [12, 9, 10]);
+}
+
+#[test]
+fn counting_held_pieces_changes_only_the_download_size_of_the_offered_release() {
+    let manifests = build_manifests();
+    let feed = build_feed(vec![
+        (
+            build_published_release(10, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.offered),
+        ),
+        (
+            build_published_release(12, BuildKind::Test, DEVICE),
+            Manifest::Text(manifests.other_key),
+        ),
+    ]);
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    let summary_of = |judged: &JudgedRelease| match &judged.reading {
+        Reading::Offered { summary, .. }
+        | Reading::NotOffered(NotOffered::Read { summary, .. }) => *summary,
+        Reading::NotOffered(_) => panic!("the manifest of the release was not read"),
+    };
+    let newest_before = summary_of(outcome.newest().unwrap());
+    let offered_before = summary_of(outcome.offered().unwrap());
+    let counted = outcome.with_offered_pieces_held(&|_| true);
+    let offered_after = summary_of(counted.offered().unwrap());
+    assert_eq!(summary_of(counted.newest().unwrap()), newest_before);
+    assert_eq!(offered_after.full_size, offered_before.full_size);
+    assert_eq!(offered_before.download_size, offered_before.full_size);
+    assert_eq!(offered_after.download_size, 0);
+}

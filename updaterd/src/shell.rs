@@ -15,7 +15,7 @@ use binder::StatusCode;
 use custom_updater::aidl::custom::updater::Problem::Problem;
 use open_payload::{OpenPayload, PayloadListener, PayloadLocation};
 use release::ReleaseTag;
-use update_core::Channel;
+use update_core::{Channel, DownloadProgress};
 
 use crate::interface::convert_problem;
 use crate::service::UpdaterService;
@@ -101,6 +101,11 @@ fn open(
     write_update_engine_client(stdout, &location)?;
     writeln!(
         stdout,
+        "updaterd downloads {} of the {} bytes of the payload.",
+        location.download_bytes, location.size
+    )?;
+    writeln!(
+        stdout,
         "updaterd leaves the payload open until the input of this command ends. Enter \
          {APPLIED_LINE} once update_engine_client reports UPDATED_NEED_REBOOT."
     )?;
@@ -164,6 +169,9 @@ impl PayloadListener for ShellListener {
     fn on_retrying(&self, retried: &open_payload::Problem, failed_tries: u32) {
         self.hear(Heard::Retrying(convert_problem(retried), failed_tries));
     }
+
+    /// The command shows the bytes to download with the location, and reads no report after it.
+    fn on_progress(&self, _shown_with_the_location: DownloadProgress) {}
 
     fn on_failed(&self, failure: &open_payload::Problem) {
         self.hear(Heard::Failed(convert_problem(failure)));

@@ -87,7 +87,10 @@ fn an_unusable_read_of_bytes_that_the_fetch_has_not_written_waits_for_them_witho
     ));
     let boot_start = compute_image_start(&test, 0);
     let streamed = running.read(boot_start..boot_start + 10).unwrap();
-    assert!(streamed == test.payload[usize::try_from(boot_start).unwrap()..][..10]);
+    assert_eq!(
+        streamed,
+        test.payload[usize::try_from(boot_start).unwrap()..][..10]
+    );
     assert_eq!(pieces.log().started_of(boot.sha256), 1);
     drop(rest_held);
     running.close();

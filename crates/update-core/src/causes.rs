@@ -16,6 +16,15 @@ pub fn walk_causes<'e>(
     )
 }
 
+/// `error` and every error that caused it, joined for a log line.
+#[must_use]
+pub fn join_causes(error: &(dyn Error + 'static)) -> String {
+    walk_causes(error)
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
 fn skip_io_wrappers<'e>(mut error: &'e (dyn Error + 'static)) -> &'e (dyn Error + 'static) {
     while let Some(inner) = error
         .downcast_ref::<io::Error>()

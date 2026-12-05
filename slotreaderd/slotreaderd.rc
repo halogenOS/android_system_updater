@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: The halogenOS Project
+# SPDX-License-Identifier: GPL-3.0-only
+
+service slotreaderd /system_ext/bin/slotreaderd
+    interface aidl custom.runningslot.IRunningSlot
+    user root
+    group root
+    capabilities
+    disabled
+    oneshot

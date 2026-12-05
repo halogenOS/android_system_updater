@@ -17,4 +17,9 @@ parcelable PayloadLocation {
     @utf8InCpp String authorization;
     /** The number of retries of a stalled transfer, as `DOWNLOAD_RETRY` of `update_engine`. */
     int downloadRetries;
+    /**
+     * The bytes of the payload that updaterd downloads for this session, after the pieces that the phone already
+     * stored or holds in the running slot; `totalDownloadBytes` of `IPayloadListener.onProgress`.
+     */
+    long downloadBytes;
 }

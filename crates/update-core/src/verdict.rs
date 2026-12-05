@@ -11,8 +11,8 @@ use release::{
 };
 
 use crate::{
-    CertificateDer, OfferedRelease, PartitionTimeError, PublishedRelease, RunningBuild,
-    compute_download_size,
+    CertificateDer, OfferedRelease, PartitionTimeError, Piece, PublishedRelease, RunningBuild,
+    compute_download_size, compute_needed_download_size,
 };
 
 /// Why the running build may not update to a release it can read, with the facts used for the
@@ -56,9 +56,27 @@ pub enum Verdict {
 pub struct ReleaseSummary {
     /// The security patch level of the release.
     pub security_patch_level: PatchLevel,
+    /// The build time of the release, as its manifest lists it.
+    pub built_at: BuildTime,
     /// The bytes fetched by updaterd for the payload when the phone has not stored any of its
-    /// pieces.
+    /// pieces and reads none of them on the phone.
+    pub full_size: u64,
+    /// The bytes downloaded by updaterd for the payload when the phone has not stored any of its
+    /// pieces, without the pieces read on the phone. It is `full_size` until the pieces that the
+    /// phone holds are counted with [`ReleaseSummary::with_pieces_held`].
     pub download_size: u64,
+}
+
+impl ReleaseSummary {
+    /// The summary of `release`, with `download_size` counting the pieces for which `holds` is
+    /// true as read on the phone.
+    #[must_use]
+    pub fn with_pieces_held(self, release: &Release, holds: &dyn Fn(&Piece) -> bool) -> Self {
+        Self {
+            download_size: compute_needed_download_size(release, holds),
+            ..self
+        }
+    }
 }
 
 /// What updaterd reads of the manifest of a published release.
@@ -76,6 +94,16 @@ pub enum Reading {
 }
 
 impl Reading {
+    /// The build time listed by the manifest; none when the manifest was not read.
+    pub(crate) fn built_at(&self) -> Option<BuildTime> {
+        match self {
+            Self::Offered { summary, .. } | Self::NotOffered(NotOffered::Read { summary, .. }) => {
+                Some(summary.built_at)
+            }
+            Self::NotOffered(NotOffered::NewerFormat { .. } | NotOffered::Invalid(_)) => None,
+        }
+    }
+
     pub(crate) fn is_offered(&self) -> bool {
         matches!(self, Self::Offered { .. })
     }
@@ -211,9 +239,12 @@ pub(crate) fn read_release(
             )));
         }
     };
+    let full_size = compute_download_size(&release);
     let summary = ReleaseSummary {
         security_patch_level,
-        download_size: compute_download_size(&release),
+        built_at: release.parts().package.facts.build.timestamp,
+        full_size,
+        download_size: full_size,
     };
     Ok(match judge(running, &release, security_patch_level)? {
         Judgment::MayUpdate(payload) => Reading::Offered {

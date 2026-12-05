@@ -27,6 +27,7 @@ rust_library {
         "libpayload_server",
         "librelease",
         "librelease_sources",
+        "librunning_slot",
         "libsha256",
         "libtokio",
         "libtransfer_retry",

@@ -25,12 +25,34 @@ use crate::{PayloadFacts, Piece};
 /// operation writes the bytes of its image as they are, so an operation is a slice of its image.
 #[derive(Debug)]
 pub(crate) struct PayloadPlan {
-    facts: PayloadFacts,
+    facts: PlannedFacts,
     metadata_len: u64,
     images: Vec<PlannedImage>,
     signatures: Vec<u8>,
     signatures_start: u64,
     last_users: BTreeMap<Piece, usize>,
+}
+
+/// The facts of a payload read from its plan, before the session knows which of its bytes it
+/// downloads.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PlannedFacts {
+    pub(crate) size: u64,
+    pub(crate) sha256: Sha256Digest,
+    pub(crate) metadata_size: u64,
+    pub(crate) download_retries: i32,
+}
+
+impl PlannedFacts {
+    pub(crate) fn with_download_size(self, download_size: u64) -> PayloadFacts {
+        PayloadFacts {
+            size: self.size,
+            sha256: self.sha256,
+            metadata_size: self.metadata_size,
+            download_retries: self.download_retries,
+            download_size,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -81,24 +103,30 @@ pub(crate) enum Segment {
 }
 
 impl PayloadPlan {
-    /// The plan of the payload of `offered`, whose metadata file is `metadata_file`.
+    /// The plan of the payload of `offered`, whose metadata file is `metadata_file`. A built
+    /// image takes an unfree file as installed when `holds` says that a source has the installed
+    /// file.
     ///
     /// # Errors
     ///
     /// Fails at the first fault of [`PlanFault`] in the order of its variants.
-    pub(crate) fn new(offered: &OfferedRelease, metadata_file: &[u8]) -> Result<Self, PlanFault> {
+    pub(crate) fn new(
+        offered: &OfferedRelease,
+        metadata_file: &[u8],
+        holds: &dyn Fn(&Piece) -> bool,
+    ) -> Result<Self, PlanFault> {
         let parts = offered.release().parts();
         let payload = offered.payload();
         let manifest = read_signed_manifest(parts, payload, metadata_file)?;
         let metadata_len = to_len(metadata_file.len());
-        let (images, data_len) = plan_images(parts, &manifest, metadata_len)?;
+        let (images, data_len) = plan_images(parts, &manifest, metadata_len, holds)?;
         let signatures = payload.signatures.as_bytes().to_vec();
         let size = check_layout(&manifest, payload, metadata_len, data_len, &signatures)?;
         let download_retries =
             compute_download_retries(images.iter().filter_map(|image| image.input.waited_bytes()))
                 .ok_or(PlanFault::RetriesBeyondInt)?;
         Ok(Self {
-            facts: PayloadFacts {
+            facts: PlannedFacts {
                 size,
                 sha256: payload.sha256,
                 metadata_size: payload.metadata_size,
@@ -112,7 +140,7 @@ impl PayloadPlan {
         })
     }
 
-    pub(crate) fn facts(&self) -> PayloadFacts {
+    pub(crate) fn facts(&self) -> PlannedFacts {
         self.facts
     }
 
@@ -140,6 +168,11 @@ impl PayloadPlan {
         } else {
             Segment::Image(self.images.partition_point(|image| image.end() <= offset))
         }
+    }
+
+    /// Every piece of the plan, each once.
+    pub(crate) fn list_pieces(&self) -> BTreeSet<Piece> {
+        self.last_users.keys().copied().collect()
     }
 
     pub(crate) fn list_pieces_last_used_in(
@@ -195,6 +228,7 @@ fn plan_images(
     parts: &ReleaseParts,
     manifest: &DeltaArchiveManifest,
     metadata_len: u64,
+    holds: &dyn Fn(&Piece) -> bool,
 ) -> Result<(Vec<PlannedImage>, u64), PlanFault> {
     let listed: BTreeMap<_, _> = payload_images(&parts.images, &parts.package.partitions).collect();
     let mut images = Vec::with_capacity(manifest.partitions.len());
@@ -214,10 +248,11 @@ fn plan_images(
         }
         let operations =
             plan_operations(&partition, update, image, data_len, block_size(manifest))?;
-        let input =
-            ImageInput::of(&partition, image).ok_or_else(|| PlanFault::ImageWithoutFile {
+        let input = ImageInput::of(&partition, image, holds).ok_or_else(|| {
+            PlanFault::ImageWithoutFile {
                 partition: partition.clone(),
-            })?;
+            }
+        })?;
         let start = metadata_len + data_len;
         data_len += image.size();
         images.push(PlannedImage {

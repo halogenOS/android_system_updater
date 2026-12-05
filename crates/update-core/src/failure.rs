@@ -72,6 +72,8 @@ pub enum PieceFailure<P, D> {
     },
     /// The store of the pieces fails.
     Store(io::Error),
+    /// The source cannot read the bytes of the piece on the phone.
+    Unreadable(io::Error),
     /// A try failed with `after`, and the random source of the system failed to draw the pause
     /// before the next try.
     PauseNotDrawn {
@@ -132,6 +134,7 @@ impl<P: fmt::Display, D> fmt::Display for PieceFailure<P, D> {
                 write!(f, "the disk is full, and {needed} more bytes are needed")
             }
             Self::Store(_) => f.write_str("the store of the pieces fails"),
+            Self::Unreadable(_) => f.write_str("the source cannot read the piece on the phone"),
             Self::PauseNotDrawn { after, .. } => {
                 write!(
                     f,
@@ -148,7 +151,9 @@ impl<P: Error + 'static, D: Error + 'static> Error for PieceFailure<P, D> {
             Self::Refused(problem) => Some(problem),
             Self::Differs(difference) => Some(difference),
             Self::Mismatch(source) => Some(source),
-            Self::Store(source) | Self::PauseNotDrawn { source, .. } => Some(source),
+            Self::Store(source) | Self::Unreadable(source) | Self::PauseNotDrawn { source, .. } => {
+                Some(source)
+            }
             Self::NoSource | Self::StorageFull { .. } => None,
         }
     }

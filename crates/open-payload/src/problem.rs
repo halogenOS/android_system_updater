@@ -158,6 +158,8 @@ pub enum LocalFault {
     ServingFails,
     /// The certificate authorities of the platform cannot be read, or TLS cannot be set up.
     TlsSetupFails,
+    /// A copy of a release file on this phone, as in the running slot, cannot be read.
+    LocalCopyUnreadable,
 }
 
 impl Problem {
@@ -237,6 +239,7 @@ impl Problem {
             }
             PieceFailure::StorageFull { needed } => Self::StorageNeeded { bytes: *needed },
             PieceFailure::PauseNotDrawn { .. } => Self::LocalFault(LocalFault::ServingFails),
+            PieceFailure::Unreadable(_) => Self::LocalFault(LocalFault::LocalCopyUnreadable),
         }
     }
 

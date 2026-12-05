@@ -12,12 +12,14 @@ rust_binary {
     edition: "2024",
     system_ext_specific: true,
     init_rc: ["updaterd.rc"],
+    required: ["slotreaderd"],
     prefer_rlib: true,
     cfgs: select(product_variable("debuggable"), {
         true: ["debuggable"],
         default: [],
     }),
     rustlibs: [
+        "custom.runningslot-rust",
         "custom.updater-rust",
         "libandroid_logger",
         "libbinder_rs",
@@ -26,6 +28,7 @@ rust_binary {
         "libpayload_server",
         "librelease",
         "librunning_build",
+        "librunning_slot",
         "librustutils",
         "libtokio",
         "libupdate_core",

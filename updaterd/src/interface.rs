@@ -6,14 +6,15 @@ use std::time::Duration;
 
 use binder::{ExceptionCode, Status};
 use custom_updater::aidl::custom::updater::{
-    Channel::Channel, ChannelRelease::ChannelRelease, ChannelReleases::ChannelReleases,
-    HostAnswer::HostAnswer, HostFailure::HostFailure, HostProblem::HostProblem,
-    InvalidRelease::InvalidRelease, LocalFault::LocalFault, PayloadLocation::PayloadLocation,
-    Problem::Problem, Reading::Reading, ReleaseFacts::ReleaseFacts, RetryLater::RetryLater,
-    Verdict::Verdict,
+    BuildKind::BuildKind, Channel::Channel, ChannelRelease::ChannelRelease,
+    ChannelReleases::ChannelReleases, HostAnswer::HostAnswer, HostFailure::HostFailure,
+    HostProblem::HostProblem, InvalidRelease::InvalidRelease, LocalFault::LocalFault,
+    PayloadLocation::PayloadLocation, Problem::Problem, Reading::Reading,
+    ReleaseFacts::ReleaseFacts, RetryLater::RetryLater, Verdict::Verdict,
 };
 use open_payload::{EndFailure, HostFault, convert_to_signed_count};
-use update_core::{CheckOutcome, JudgedRelease};
+use release::ReleaseTag;
+use update_core::{CheckOutcome, DownloadProgress, JudgedRelease};
 
 pub(crate) fn read_channel(channel: Channel) -> binder::Result<update_core::Channel> {
     match channel {
@@ -28,15 +29,25 @@ pub(crate) fn convert_channel_releases(outcome: &CheckOutcome) -> ChannelRelease
     ChannelReleases {
         newest: outcome.newest().map(convert_channel_release),
         offered: outcome.offered().map(convert_channel_release),
+        runningTag: outcome.running.as_ref().map(ReleaseTag::to_string),
     }
 }
 
 fn convert_channel_release(judged: &JudgedRelease) -> ChannelRelease {
     ChannelRelease {
         tag: judged.published.tag.to_string(),
+        kind: convert_build_kind(judged.published.tag.kind),
         publishedAtMillis: judged.published.published_at.timestamp_millis(),
         notes: judged.published.notes.clone(),
         reading: convert_reading(&judged.reading),
+    }
+}
+
+fn convert_build_kind(kind: release::BuildKind) -> BuildKind {
+    match kind {
+        release::BuildKind::Test => BuildKind::TEST,
+        release::BuildKind::ReleaseCandidate => BuildKind::RELEASE_CANDIDATE,
+        release::BuildKind::Release => BuildKind::RELEASE,
     }
 }
 
@@ -62,10 +73,13 @@ fn convert_not_offered(not_offered: &update_core::NotOffered) -> Reading {
 }
 
 fn convert_read_summary(summary: &update_core::ReleaseSummary, verdict: Verdict) -> Reading {
-    match convert_to_signed_count(summary.download_size) {
-        Ok(size) => Reading::Read(ReleaseFacts {
+    let sizes = convert_to_signed_count(summary.full_size)
+        .and_then(|full_size| Ok((full_size, convert_to_signed_count(summary.download_size)?)));
+    match sizes {
+        Ok((full_size, download_size)) => Reading::Read(ReleaseFacts {
             securityPatchLevel: summary.security_patch_level.to_string(),
-            downloadSize: size,
+            fullSize: full_size,
+            downloadSize: download_size,
             verdict,
         }),
         Err(invalid) => Reading::Invalid(convert_invalid_release(invalid)),
@@ -172,6 +186,7 @@ pub(crate) fn convert_local_fault(fault: open_payload::LocalFault) -> LocalFault
         open_payload::LocalFault::StorageFails => LocalFault::STORAGE_FAILS,
         open_payload::LocalFault::ServingFails => LocalFault::SERVING_FAILS,
         open_payload::LocalFault::TlsSetupFails => LocalFault::TLS_SETUP_FAILS,
+        open_payload::LocalFault::LocalCopyUnreadable => LocalFault::LOCAL_COPY_UNREADABLE,
     }
 }
 
@@ -184,6 +199,16 @@ pub(crate) fn convert_end_failure_to_status(failure: EndFailure) -> Status {
     }
 }
 
+/// `progress` as the downloaded and the total bytes of `IPayloadListener.onProgress`.
+pub(crate) fn convert_download_progress(
+    progress: DownloadProgress,
+) -> Result<(i64, i64), open_payload::InvalidRelease> {
+    Ok((
+        convert_to_signed_count(progress.downloaded)?,
+        convert_to_signed_count(progress.total)?,
+    ))
+}
+
 pub(crate) fn convert_payload_location(
     location: &open_payload::PayloadLocation,
 ) -> PayloadLocation {
@@ -194,5 +219,6 @@ pub(crate) fn convert_payload_location(
         metadataSize: location.metadata_size,
         authorization: location.token.authorization().to_owned(),
         downloadRetries: location.download_retries,
+        downloadBytes: location.download_bytes,
     }
 }
