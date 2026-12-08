@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod care_map_file;
+mod check_stage;
 mod lifecycle;
 mod problem;
 mod progress_throttle;
@@ -14,6 +15,7 @@ mod published_releases;
 mod reports;
 mod session_body;
 
+pub use check_stage::{CheckReport, CheckStage};
 pub use lifecycle::{
     EndFailure, OpenPayload, PayloadEnder, PayloadListener, PayloadLocation, PayloadSession,
     PayloadSetup, SessionOpener,

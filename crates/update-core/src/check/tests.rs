@@ -21,17 +21,47 @@ enum Manifest {
     TooLarge,
 }
 
-struct TestFeed {
-    releases: Vec<(PublishedRelease, Manifest)>,
-    read: Mutex<Vec<ReleaseTag>>,
+/// What the test feed and a check that it watches did, in order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Event {
+    /// The check reported the page of the list.
+    ReportedListing(u32),
+    /// The feed read its list, in one page.
+    Listed,
+    /// The check reported the manifest of the release.
+    ReportedReading(ReleaseTag),
+    /// The feed read the manifest of the release.
+    ReadManifest(ReleaseTag),
 }
 
-impl ReleaseFeed<(), ()> for TestFeed {
-    fn read_published_since(
-        &self,
+/// A feed that lists its releases in one page, numbered 1, and logs what it reads and what the
+/// check that it watches reports.
+struct TestFeed {
+    releases: Vec<(PublishedRelease, Manifest)>,
+    events: Mutex<Vec<Event>>,
+}
+
+impl TestFeed {
+    fn log(&self, event: Event) {
+        self.events.lock().unwrap().push(event);
+    }
+
+    fn read_events(&self) -> Vec<Event> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl ReleaseFeed<(), (), u32> for TestFeed {
+    fn read_published_since<'a>(
+        &'a self,
         bound: FeedBound,
-    ) -> BoxFuture<'_, Result<Vec<PublishedRelease>, FeedFailure<(), ()>>> {
+        on_listing: Option<&'a (dyn Fn(u32) + Sync)>,
+    ) -> BoxFuture<'a, Result<Vec<PublishedRelease>, FeedFailure<(), ()>>> {
         Box::pin(async move {
+            if let Some(on_listing) = on_listing {
+                on_listing(1);
+            }
+            self.log(Event::Listed);
             Ok(self
                 .releases
                 .iter()
@@ -47,7 +77,7 @@ impl ReleaseFeed<(), ()> for TestFeed {
         release: &'a PublishedRelease,
     ) -> BoxFuture<'a, Result<String, FeedFailure<(), ()>>> {
         Box::pin(async move {
-            self.read.lock().unwrap().push(release.tag);
+            self.log(Event::ReadManifest(release.tag));
             let (_, manifest) = self
                 .releases
                 .iter()
@@ -75,10 +105,20 @@ fn build_published_release(day: u32, kind: BuildKind, device: &str) -> Published
     }
 }
 
+impl CheckProgress<u32> for TestFeed {
+    fn listing(&self, page: u32) {
+        self.log(Event::ReportedListing(page));
+    }
+
+    fn reading(&self, tag: ReleaseTag) {
+        self.log(Event::ReportedReading(tag));
+    }
+}
+
 fn build_feed(releases: Vec<(PublishedRelease, Manifest)>) -> TestFeed {
     TestFeed {
         releases,
-        read: Mutex::new(Vec::new()),
+        events: Mutex::new(Vec::new()),
     }
 }
 
@@ -132,7 +172,7 @@ fn the_walk_passes_a_newest_release_that_is_not_offered_and_offers_the_next() {
             Manifest::Text(manifests.other_key),
         ),
     ]);
-    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build(), &feed)).unwrap();
     assert_eq!(read_days(&outcome), [12, 10]);
     assert_eq!(read_day(outcome.newest()), 12);
     assert_eq!(read_day(outcome.offered()), 10);
@@ -155,17 +195,10 @@ fn the_walk_ends_at_a_release_that_is_not_newer_than_the_running_build() {
             Manifest::Text(manifests.other_key),
         ),
     ]);
-    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build(), &feed)).unwrap();
     assert_eq!(read_days(&outcome), [12, 10]);
     assert!(outcome.offered().is_none());
-    let read: Vec<_> = feed
-        .read
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|tag| tag.built_at.day())
-        .collect();
-    assert_eq!(read, [12, 10]);
+    assert_eq!(read_tags_read(&feed), [12, 10]);
 }
 
 #[test]
@@ -185,7 +218,13 @@ fn releases_of_other_channels_and_other_devices_are_not_read() {
             Manifest::Text(manifests.offered),
         ),
     ]);
-    let outcome = block_on(check(&feed, Channel::Release, &build_running_build())).unwrap();
+    let outcome = block_on(check(
+        &feed,
+        Channel::Release,
+        &build_running_build(),
+        &feed,
+    ))
+    .unwrap();
     assert_eq!(read_days(&outcome), [10]);
     assert_eq!(read_day(outcome.offered()), 10);
 }
@@ -203,7 +242,7 @@ fn a_manifest_too_large_to_read_makes_its_release_invalid_and_the_walk_goes_on()
             Manifest::TooLarge,
         ),
     ]);
-    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build(), &feed)).unwrap();
     assert!(matches!(
         outcome.newest().unwrap().reading,
         Reading::NotOffered(NotOffered::Invalid(InvalidRelease::TooLarge {
@@ -216,12 +255,8 @@ fn a_manifest_too_large_to_read_makes_its_release_invalid_and_the_walk_goes_on()
 
 #[test]
 fn a_channel_without_releases_for_the_device_has_no_newest_release() {
-    let outcome = block_on(check(
-        &build_feed(Vec::new()),
-        Channel::Test,
-        &build_running_build(),
-    ))
-    .unwrap();
+    let feed = build_feed(Vec::new());
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build(), &feed)).unwrap();
     assert!(outcome.newest().is_none());
 }
 
@@ -260,11 +295,12 @@ fn build_older_manifest() -> String {
 }
 
 fn read_tags_read(feed: &TestFeed) -> Vec<u32> {
-    feed.read
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|tag| tag.built_at.day())
+    feed.read_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::ReadManifest(tag) => Some(tag.built_at.day()),
+            Event::ReportedListing(_) | Event::Listed | Event::ReportedReading(_) => None,
+        })
         .collect()
 }
 
@@ -281,7 +317,7 @@ fn the_release_of_the_running_build_read_by_the_walk_is_the_running_release() {
             Manifest::Text(manifests.other_key),
         ),
     ]);
-    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build(), &feed)).unwrap();
     assert_eq!(outcome.running.map(|tag| tag.built_at.day()), Some(10));
     assert_eq!(read_tags_read(&feed), [12, 10]);
 }
@@ -299,7 +335,7 @@ fn the_release_of_the_running_build_behind_the_offered_release_is_read_once_more
             Manifest::Text(manifests.offered),
         ),
     ]);
-    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build(), &feed)).unwrap();
     assert_eq!(read_day(outcome.offered()), 12);
     assert_eq!(outcome.running.map(|tag| tag.built_at.day()), Some(10));
     assert_eq!(read_tags_read(&feed), [12, 10]);
@@ -318,7 +354,7 @@ fn the_release_of_the_running_build_is_found_in_another_channel() {
             Manifest::Text(manifests.offered),
         ),
     ]);
-    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build(), &feed)).unwrap();
     assert_eq!(outcome.running.map(|tag| tag.built_at.day()), Some(10));
 }
 
@@ -343,7 +379,7 @@ fn the_search_for_the_running_release_stops_at_the_first_release_built_after_it(
             Manifest::Text(manifests.offered),
         ),
     ]);
-    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build(), &feed)).unwrap();
     assert_eq!(outcome.running, None);
     assert_eq!(read_tags_read(&feed), [12, 9, 10]);
 }
@@ -361,7 +397,7 @@ fn counting_held_pieces_changes_only_the_download_size_of_the_offered_release() 
             Manifest::Text(manifests.other_key),
         ),
     ]);
-    let outcome = block_on(check(&feed, Channel::Test, &build_running_build())).unwrap();
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build(), &feed)).unwrap();
     let summary_of = |judged: &JudgedRelease| match &judged.reading {
         Reading::Offered { summary, .. }
         | Reading::NotOffered(NotOffered::Read { summary, .. }) => *summary,
@@ -375,4 +411,28 @@ fn counting_held_pieces_changes_only_the_download_size_of_the_offered_release() 
     assert_eq!(offered_after.full_size, offered_before.full_size);
     assert_eq!(offered_before.download_size, offered_before.full_size);
     assert_eq!(offered_after.download_size, 0);
+}
+
+#[test]
+fn the_check_reports_the_list_and_each_manifest_before_the_feed_reads_it() {
+    let manifests = build_manifests();
+    let older = build_published_release(10, BuildKind::Test, DEVICE);
+    let newer = build_published_release(12, BuildKind::Test, DEVICE);
+    let feed = build_feed(vec![
+        (older.clone(), Manifest::Text(manifests.not_newer)),
+        (newer.clone(), Manifest::Text(manifests.offered)),
+    ]);
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build(), &feed)).unwrap();
+    assert_eq!(read_day(outcome.offered()), 12);
+    assert_eq!(
+        feed.read_events(),
+        [
+            Event::ReportedListing(1),
+            Event::Listed,
+            Event::ReportedReading(newer.tag),
+            Event::ReadManifest(newer.tag),
+            Event::ReportedReading(older.tag),
+            Event::ReadManifest(older.tag),
+        ]
+    );
 }

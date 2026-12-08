@@ -80,6 +80,31 @@ fn a_host_answer_carries_the_status_and_the_wait_asked_for_by_the_host() {
             TransferFailure::of_response(StatusCode::NOT_FOUND, &HeaderMap::new()),
             HostAnswer::Status(StatusCode::NOT_FOUND.as_u16()),
         ),
+        (
+            TransferFailure::of_response(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new()),
+            HostAnswer::RateLimited {
+                status: StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                wait: None,
+            },
+        ),
+        (
+            TransferFailure::of_response(StatusCode::FORBIDDEN, &retry_two_minutes_later),
+            HostAnswer::RateLimited {
+                status: StatusCode::FORBIDDEN.as_u16(),
+                wait: Some(Duration::from_mins(2)),
+            },
+        ),
+        (
+            TransferFailure::of_github_api_response(StatusCode::FORBIDDEN, &HeaderMap::new()),
+            HostAnswer::RateLimited {
+                status: StatusCode::FORBIDDEN.as_u16(),
+                wait: None,
+            },
+        ),
+        (
+            TransferFailure::of_response(StatusCode::FORBIDDEN, &HeaderMap::new()),
+            HostAnswer::Status(StatusCode::FORBIDDEN.as_u16()),
+        ),
         (TransferFailure::Connection, HostAnswer::NoConnection),
         (TransferFailure::ClientRefused, HostAnswer::ClientRefused),
         (

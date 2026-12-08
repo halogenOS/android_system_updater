@@ -25,7 +25,7 @@ pub use address::{AddressError, RedactedAddress};
 pub use assets::ReleaseAssets;
 pub use difference::{Difference, HostDifference, HostDifferenceKind};
 pub use git_blobs::GitBlobs;
-pub use github::{GithubReleases, PageCache};
+pub use github::{GithubReleases, ListedPage, PageCache};
 pub use host::{Host, HostRequest, HostResponse};
 pub use http_host::HttpHost;
 pub use stock::{MissingRange, StockArchives, StockProblem};

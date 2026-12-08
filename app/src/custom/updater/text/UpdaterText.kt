@@ -8,13 +8,20 @@ import android.text.format.DateFormat
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import custom.updater.R
+import custom.updater.daemon.CheckStage
 import custom.updater.install.InstallCannotStart
 import custom.updater.install.InstallStep
 import custom.updater.install.NetworkPauseReason
+import custom.updater.problem.DaemonFault
+import custom.updater.problem.DaemonUnreachable
+import custom.updater.problem.HostTrouble
+import custom.updater.problem.NextStep
 import custom.updater.problem.UpdateProblem
+import custom.updater.problem.nextStep
 import custom.updater.record.CheckSchedule
 import custom.updater.release.BuildKind
 import custom.updater.release.ByteCount
+import custom.updater.release.InvalidReason
 import custom.updater.release.UpdateChannel
 import java.time.Duration
 import java.time.Instant
@@ -90,20 +97,99 @@ fun Context.formatSettingsSummary(channel: UpdateChannel, schedule: CheckSchedul
     ),
 )
 
-fun Context.formatProblem(problem: UpdateProblem): String = when (problem) {
-    is UpdateProblem.HostUnreachable -> getString(R.string.problem_host_unreachable, problem.report.host)
-    is UpdateProblem.HostRefused -> getString(R.string.problem_host_refused, problem.report.host)
-    is UpdateProblem.HostSentOtherBytes -> getString(R.string.problem_host_other_bytes, problem.report.host)
+fun Context.formatProblem(problem: UpdateProblem): String =
+    getString(R.string.problem_with_next_step, formatProblemCause(problem), formatNextStep(problem.nextStep))
+
+private fun Context.formatProblemCause(problem: UpdateProblem): String = when (problem) {
+    is UpdateProblem.OfHost -> formatHostTrouble(problem.trouble, problem.report.host)
     is UpdateProblem.StoredPieceDiffers -> getString(R.string.problem_stored_piece)
     is UpdateProblem.StorageNeeded -> getString(R.string.problem_storage_needed, formatBytes(problem.missing))
-    is UpdateProblem.ReleaseUnusable -> getString(R.string.problem_release_unusable)
+    is UpdateProblem.ReleaseUnusable -> getString(problem.reason.causeRes)
     is UpdateProblem.ReleaseNotPublished -> getString(R.string.problem_release_not_published)
     UpdateProblem.ReleaseNotOffered -> getString(R.string.problem_release_not_offered)
-    is UpdateProblem.DaemonFailed -> getString(R.string.problem_daemon_failed)
-    is UpdateProblem.DaemonUnavailable -> getString(R.string.problem_daemon_unavailable)
+    is UpdateProblem.DaemonFailed -> getString(problem.fault.causeRes)
+    is UpdateProblem.DaemonUnavailable -> getString(problem.reason.causeRes)
     is UpdateProblem.EngineFailed -> getString(R.string.problem_engine_failed, problem.code.value)
     is UpdateProblem.EngineRefused -> getString(R.string.problem_engine_refused)
     UpdateProblem.EngineStopped -> getString(R.string.problem_engine_stopped)
+    UpdateProblem.AppFailed -> getString(R.string.problem_app_failed)
+}
+
+private fun Context.formatHostTrouble(trouble: HostTrouble, host: String): String = when (trouble) {
+    HostTrouble.RateLimited -> getString(R.string.problem_host_rate_limited, host)
+    HostTrouble.NotFound -> getString(R.string.problem_host_not_found, host)
+    HostTrouble.AccessDenied -> getString(R.string.problem_host_access_denied, host)
+    is HostTrouble.ServerFailed -> getString(R.string.problem_host_server_failed, host, trouble.status)
+    is HostTrouble.OtherStatus -> getString(R.string.problem_host_other_status, host, trouble.status)
+    HostTrouble.NoConnection -> getString(R.string.problem_host_no_connection, host)
+    HostTrouble.ConnectionBroke -> getString(R.string.problem_host_connection_broke, host)
+    HostTrouble.NotTrusted -> getString(R.string.problem_host_not_trusted, host)
+    HostTrouble.OtherBytes -> getString(R.string.problem_host_other_bytes, host)
+    HostTrouble.OtherRange -> getString(R.string.problem_host_other_range, host)
+    HostTrouble.Unreadable -> getString(R.string.problem_host_unreadable, host)
+    HostTrouble.Unknown -> getString(R.string.problem_host_unknown, host)
+}
+
+private val InvalidReason?.causeRes: Int
+    get() = when (this) {
+        InvalidReason.UNREADABLE -> R.string.problem_release_unreadable
+        InvalidReason.DEVICE_DIFFERS -> R.string.problem_release_device_differs
+        InvalidReason.PATCH_LEVEL_UNREADABLE -> R.string.problem_release_patch_level_unreadable
+        InvalidReason.TOO_LARGE -> R.string.problem_release_too_large
+        InvalidReason.METADATA_DIFFERS -> R.string.problem_release_metadata_differs
+        InvalidReason.FILE_WITHOUT_SOURCE -> R.string.problem_release_file_without_source
+        InvalidReason.OPERATION_DIFFERS -> R.string.problem_release_operation_differs
+        InvalidReason.IMAGE_UNBUILDABLE -> R.string.problem_release_image_unbuildable
+        InvalidReason.STOCK_FIRMWARE_UNREADABLE -> R.string.problem_release_stock_firmware_unreadable
+        null -> R.string.problem_release_unusable
+    }
+
+private val DaemonFault?.causeRes: Int
+    get() = when (this) {
+        DaemonFault.NO_RELEASE_REPOSITORY -> R.string.problem_daemon_no_release_repository
+        DaemonFault.RUNNING_BUILD_UNREADABLE -> R.string.problem_daemon_running_build_unreadable
+        DaemonFault.STORAGE_FAILS -> R.string.problem_daemon_storage_fails
+        DaemonFault.SERVING_FAILS -> R.string.problem_daemon_serving_fails
+        DaemonFault.TLS_SETUP_FAILS -> R.string.problem_daemon_tls_setup_fails
+        DaemonFault.LOCAL_COPY_UNREADABLE -> R.string.problem_daemon_local_copy_unreadable
+        DaemonFault.UPDATE_KEYS_UNREADABLE -> R.string.problem_daemon_update_keys_unreadable
+        DaemonFault.TRUSTED_CERTIFICATES_UNREADABLE -> R.string.problem_daemon_trusted_certificates_unreadable
+        null -> R.string.problem_daemon_fault_unknown
+    }
+
+private val DaemonUnreachable?.causeRes: Int
+    get() = when (this) {
+        DaemonUnreachable.NOT_STARTED -> R.string.problem_daemon_not_started
+        DaemonUnreachable.FIND_REFUSED -> R.string.problem_daemon_find_refused
+        DaemonUnreachable.ENDED_DURING_CALL -> R.string.problem_daemon_ended_during_call
+        DaemonUnreachable.CALL_FAILED -> R.string.problem_daemon_call_failed
+        DaemonUnreachable.CALL_REFUSED -> R.string.problem_daemon_call_refused
+        DaemonUnreachable.ANSWER_UNKNOWN -> R.string.problem_daemon_answer_unknown
+        DaemonUnreachable.PAYLOAD_NOT_OPEN -> R.string.problem_daemon_payload_not_open
+        null -> R.string.problem_daemon_unreachable
+    }
+
+private fun Context.formatNextStep(step: NextStep): String = when (step) {
+    NextStep.TryAgain -> getString(R.string.next_step_try_again)
+    NextStep.CheckConnection -> getString(R.string.next_step_check_connection)
+    NextStep.TryAgainLater -> getString(R.string.next_step_try_again_later)
+    is NextStep.TryAgainAfter ->
+        resources.getQuantityString(R.plurals.next_step_try_again_after_minutes, step.minutes, step.minutes)
+    NextStep.CheckDateAndNetwork -> getString(R.string.next_step_check_date_and_network)
+    NextStep.FreeStorage -> getString(R.string.next_step_free_storage)
+    NextStep.CheckAgain -> getString(R.string.next_step_check_again)
+    NextStep.WaitForNextBuild -> getString(R.string.next_step_wait_for_next_build)
+    NextStep.RestartPhone -> getString(R.string.next_step_restart_phone)
+    NextStep.ReportProblem -> getString(R.string.next_step_report_problem)
+    NextStep.ResumeInstall -> getString(R.string.next_step_resume_install)
+}
+
+fun Context.formatCheckStage(stage: CheckStage): String = when (stage) {
+    CheckStage.Connecting -> getString(R.string.check_stage_connecting)
+    is CheckStage.ListingReleases -> getString(R.string.check_stage_listing_releases, stage.page, stage.host)
+    is CheckStage.ReadingRelease -> getString(R.string.check_stage_reading_release, stage.tag.text)
+    is CheckStage.IndexingRunningSlot ->
+        getString(R.string.check_stage_indexing_running_slot, stage.indexed, stage.total)
 }
 
 fun Context.formatCannotStart(reason: InstallCannotStart): String = getString(

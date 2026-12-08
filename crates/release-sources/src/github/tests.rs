@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::sync::Mutex;
+
 use http::StatusCode;
 use release::BuildTime;
 use tempfile::TempDir;
@@ -74,12 +76,42 @@ async fn releases_are_read_from_every_page() {
     let host = MemoryHost::with([(PAGE_1, build_page(&first)), (PAGE_2, build_page(&second))]);
     let pages = TempDir::new().unwrap();
     let published = build_feed(host, &pages)
-        .read_published_since(from_the_start())
+        .read_published_since(from_the_start(), None)
         .await
         .unwrap();
     assert_eq!(published.len(), 101);
     assert_eq!(published[100].device.as_str(), "otherdevice");
     assert_eq!(published[100].tag.to_string(), "20270102.1200.1-rb");
+}
+
+#[tokio::test]
+async fn the_walk_reports_each_page_with_the_host_before_it_reads_it() {
+    let first: Vec<_> = (0..100)
+        .map(|_| build_listed_release(1, &build_title(DEVICE)))
+        .collect();
+    let host = MemoryHost::with([(PAGE_1, build_page(&first)), (PAGE_2, build_page(&[]))]);
+    let pages = TempDir::new().unwrap();
+    let reported = Mutex::new(Vec::new());
+    let on_listing = |page| {
+        reported.lock().unwrap().push((page, host.requests().len()));
+    };
+    let published = build_feed(host.clone(), &pages)
+        .read_published_since(from_the_start(), Some(&on_listing))
+        .await
+        .unwrap();
+    assert_eq!(published.len(), 100);
+    let reported_after_requests = |number, requests| {
+        let page = ListedPage {
+            host: "api.github.com".to_owned(),
+            number: NonZeroUsize::new(number).unwrap(),
+        };
+        (page, requests)
+    };
+    assert_eq!(
+        reported.into_inner().unwrap(),
+        [reported_after_requests(1, 0), reported_after_requests(2, 1)]
+    );
+    assert_eq!(host.requests(), [PAGE_1, PAGE_2]);
 }
 
 #[tokio::test]
@@ -92,7 +124,7 @@ async fn the_walk_stops_after_the_page_that_reaches_its_bound() {
     let after_the_first_day =
         FeedBound::PublishedAfter(BuildTime::try_from(1_798_804_800_u64).unwrap());
     let published = build_feed(host.clone(), &pages)
-        .read_published_since(after_the_first_day)
+        .read_published_since(after_the_first_day, None)
         .await
         .unwrap();
     assert_eq!(published.len(), 100);
@@ -111,7 +143,7 @@ async fn a_walk_to_a_tag_passes_releases_built_earlier_and_published_later() {
     let host = MemoryHost::with([(PAGE_1, build_page(&first)), (PAGE_2, build_page(&[asked]))]);
     let pages = TempDir::new().unwrap();
     let published = build_feed(host.clone(), &pages)
-        .read_published_since(FeedBound::TagFrom(tag))
+        .read_published_since(FeedBound::TagFrom(tag), None)
         .await
         .unwrap();
     assert!(published.iter().any(|release| release.tag == tag));
@@ -133,13 +165,13 @@ async fn a_page_reported_unchanged_is_read_from_its_stored_copy() {
     let pages = TempDir::new().unwrap();
     let first_day = MemoryHost::with([(PAGE_1, build_page(&[build_listed_release(1, &title)]))]);
     let first = build_feed(first_day, &pages)
-        .read_published_since(from_the_start())
+        .read_published_since(from_the_start(), None)
         .await
         .unwrap();
 
     let second_day = MemoryHost::with([(PAGE_1, build_page(&[build_listed_release(2, &title)]))]);
     let again = build_feed(second_day, &pages)
-        .read_published_since(from_the_start())
+        .read_published_since(from_the_start(), None)
         .await
         .unwrap();
 
@@ -162,7 +194,7 @@ async fn a_page_reported_unchanged_without_a_stored_copy_differs() {
     let pages = TempDir::new().unwrap();
 
     let walked = build_feed(Arc::new(NotModifiedHost), &pages)
-        .read_published_since(from_the_start())
+        .read_published_since(from_the_start(), None)
         .await;
 
     assert!(matches!(
@@ -184,7 +216,7 @@ async fn a_page_that_cannot_be_read_is_not_stored() {
     let pages = TempDir::new().unwrap();
 
     let walked = build_feed(host, &pages)
-        .read_published_since(from_the_start())
+        .read_published_since(from_the_start(), None)
         .await;
 
     assert!(matches!(
@@ -196,7 +228,7 @@ async fn a_page_that_cannot_be_read_is_not_stored() {
     ));
     assert!(
         PageCache::new(pages.path().to_owned())
-            .read_stored_page(1)
+            .read_stored_page(NonZeroUsize::MIN)
             .is_none()
     );
 }
@@ -213,10 +245,10 @@ async fn a_stored_page_whose_releases_cannot_be_read_is_fetched_again_whole() {
         entity_tag: "\"page\"".to_owned(),
         body: "not a list".to_owned(),
     };
-    cache.store_page(1, &stored).unwrap();
+    cache.store_page(NonZeroUsize::MIN, &stored).unwrap();
 
     let published = build_feed(host, &pages)
-        .read_published_since(from_the_start())
+        .read_published_since(from_the_start(), None)
         .await
         .unwrap();
 
@@ -230,7 +262,7 @@ async fn a_page_longer_than_its_limit_is_too_large() {
     let pages = TempDir::new().unwrap();
     assert!(matches!(
         build_feed(host, &pages)
-            .read_published_since(from_the_start())
+            .read_published_since(from_the_start(), None)
             .await,
         Err(FeedFailure::TooLarge {
             limit: PAGE_LIMIT,
@@ -249,13 +281,13 @@ async fn an_unavailable_feed_is_temporary_and_a_missing_one_refused() {
     let host = MemoryHost::with([(PAGE_1, unavailable)]);
     assert!(matches!(
         build_feed(host, &pages)
-            .read_published_since(from_the_start())
+            .read_published_since(from_the_start(), None)
             .await,
         Err(FeedFailure::Temporary(_))
     ));
     assert!(matches!(
         build_feed(MemoryHost::with::<&str>([]), &pages)
-            .read_published_since(from_the_start())
+            .read_published_since(from_the_start(), None)
             .await,
         Err(FeedFailure::Refused(_))
     ));

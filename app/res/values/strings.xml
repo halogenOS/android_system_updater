@@ -133,19 +133,74 @@
     <string name="busy_previous_update_finishing">Finishing up the previous update. Try again in a moment.</string>
     <string name="busy_engine_not_connected">System update service isn\'t ready yet. Try again in a moment.</string>
 
-    <string name="problem_host_unreachable">Couldn\'t reach <xliff:g id="host" example="github.com">%1$s</xliff:g>.</string>
-    <string name="problem_host_refused"><xliff:g id="host" example="github.com">%1$s</xliff:g> refused the download.</string>
-    <string name="problem_host_other_bytes">Download from <xliff:g id="host" example="github.com">%1$s</xliff:g> didn\'t match the release checksum.</string>
-    <string name="problem_stored_piece">Downloaded update data was corrupted. Try again to re-download it.</string>
-    <string name="problem_storage_needed">Free up <xliff:g id="size" example="1.2 GB">%1$s</xliff:g> of storage to install this update.</string>
-    <string name="problem_release_unusable">This update package isn\'t valid for installation.</string>
-    <string name="problem_release_not_published">This update is no longer available for your device.</string>
-    <string name="problem_release_not_offered">This update isn\'t available for your device.</string>
-    <string name="problem_daemon_failed">System update service ran into an internal error.</string>
-    <string name="problem_daemon_unavailable">System update service isn\'t running. Try again in a moment.</string>
-    <string name="problem_engine_failed">Installation failed (error <xliff:g id="code" example="9">%1$d</xliff:g>). Try again later.</string>
-    <string name="problem_engine_refused">Couldn\'t start installation. Try again in a moment.</string>
-    <string name="problem_engine_stopped">System update service stopped unexpectedly. Try again to pick up where it left off.</string>
+    <string name="problem_with_next_step"><xliff:g id="cause" example="Could not connect to api.github.com.">%1$s</xliff:g> <xliff:g id="next_step" example="Check your internet connection and try again.">%2$s</xliff:g></string>
+    <string name="problem_host_rate_limited"><xliff:g id="host" example="api.github.com">%1$s</xliff:g> is temporarily rate-limiting requests.</string>
+    <string name="problem_host_not_found">Update files were not found on <xliff:g id="host" example="api.github.com">%1$s</xliff:g>.</string>
+    <string name="problem_host_access_denied"><xliff:g id="host" example="api.github.com">%1$s</xliff:g> denied access to the update files.</string>
+    <string name="problem_host_server_failed"><xliff:g id="host" example="api.github.com">%1$s</xliff:g> returned a server error (HTTP <xliff:g id="status" example="502">%2$d</xliff:g>).</string>
+    <string name="problem_host_other_status"><xliff:g id="host" example="api.github.com">%1$s</xliff:g> returned an unexpected error (HTTP <xliff:g id="status" example="418">%2$d</xliff:g>).</string>
+    <string name="problem_host_no_connection">Could not reach <xliff:g id="host" example="api.github.com">%1$s</xliff:g>.</string>
+    <string name="problem_host_connection_broke">Connection to <xliff:g id="host" example="api.github.com">%1$s</xliff:g> dropped while downloading.</string>
+    <string name="problem_host_not_trusted">Could not establish a secure connection to <xliff:g id="host" example="api.github.com">%1$s</xliff:g>.</string>
+    <string name="problem_host_other_bytes">Downloaded data from <xliff:g id="host" example="api.github.com">%1$s</xliff:g> failed checksum verification.</string>
+    <string name="problem_host_other_range"><xliff:g id="host" example="api.github.com">%1$s</xliff:g> returned an unexpected byte range.</string>
+    <string name="problem_host_unreadable">Could not read the response from <xliff:g id="host" example="api.github.com">%1$s</xliff:g>.</string>
+    <string name="problem_host_unknown">Could not download update data from <xliff:g id="host" example="api.github.com">%1$s</xliff:g>.</string>
+    <string name="problem_stored_piece">Saved update data is corrupted.</string>
+    <string name="problem_storage_needed">Need <xliff:g id="size" example="1.2 GB">%1$s</xliff:g> more free space to install this update.</string>
+    <string name="problem_release_unusable">This update package cannot be installed.</string>
+    <string name="problem_release_unreadable">Could not read the release manifest.</string>
+    <string name="problem_release_device_differs">This update is for a different device.</string>
+    <string name="problem_release_patch_level_unreadable">Could not read the security patch date for this update.</string>
+    <string name="problem_release_too_large">An update file exceeds the supported size.</string>
+    <string name="problem_release_metadata_differs">Signed update metadata does not match the release.</string>
+    <string name="problem_release_file_without_source">This release is missing a download URL for one of its files.</string>
+    <string name="problem_release_operation_differs">Update signature check failed.</string>
+    <string name="problem_release_image_unbuildable">Could not assemble an update image.</string>
+    <string name="problem_release_stock_firmware_unreadable">Could not read the required stock firmware.</string>
+    <string name="problem_release_not_published">This update is no longer published for your device.</string>
+    <string name="problem_release_not_offered">This update is not available for your device.</string>
+    <string name="problem_daemon_no_release_repository">This build has no update repository configured.</string>
+    <string name="problem_daemon_running_build_unreadable">Could not read the current build information.</string>
+    <string name="problem_daemon_storage_fails">Update service could not access local storage.</string>
+    <string name="problem_daemon_serving_fails">Update service could not stream the update to the installer.</string>
+    <string name="problem_daemon_tls_setup_fails">Update service could not initialize TLS.</string>
+    <string name="problem_daemon_local_copy_unreadable">Could not read an installed system partition.</string>
+    <string name="problem_daemon_update_keys_unreadable">Could not read the update signing keys.</string>
+    <string name="problem_daemon_trusted_certificates_unreadable">Could not read the trusted system certificates.</string>
+    <string name="problem_daemon_fault_unknown">Update service hit an internal error.</string>
+    <string name="problem_daemon_not_started">Update service failed to start.</string>
+    <string name="problem_daemon_find_refused">Permission denied when connecting to the update service.</string>
+    <string name="problem_daemon_ended_during_call">Update service stopped mid-request.</string>
+    <string name="problem_daemon_call_failed">Request to the update service failed.</string>
+    <string name="problem_daemon_call_refused">Update service rejected the request.</string>
+    <string name="problem_daemon_answer_unknown">Update service returned an unrecognized response.</string>
+    <string name="problem_daemon_payload_not_open">No active update download is open.</string>
+    <string name="problem_daemon_unreachable">Could not reach the update service.</string>
+    <string name="problem_engine_failed">Installation failed (error <xliff:g id="code" example="9">%1$d</xliff:g>).</string>
+    <string name="problem_engine_refused">Could not start the installer.</string>
+    <string name="problem_engine_stopped">Installer stopped unexpectedly.</string>
+    <string name="problem_app_failed">Updater app hit an internal error.</string>
+
+    <string name="next_step_try_again">Try again.</string>
+    <string name="next_step_check_connection">Check your internet connection and try again.</string>
+    <string name="next_step_try_again_later">Try again later.</string>
+    <plurals name="next_step_try_again_after_minutes">
+        <item quantity="one">Try again in <xliff:g id="minutes" example="1">%d</xliff:g> minute.</item>
+        <item quantity="other">Try again in <xliff:g id="minutes" example="42">%d</xliff:g> minutes.</item>
+    </plurals>
+    <string name="next_step_check_date_and_network">Check your device date and time, then try again or switch networks.</string>
+    <string name="next_step_free_storage">Free up space and try again.</string>
+    <string name="next_step_check_again">Check for updates again to refresh the list.</string>
+    <string name="next_step_wait_for_next_build">Wait for the next release.</string>
+    <string name="next_step_restart_phone">Restart your device and try again.</string>
+    <string name="next_step_report_problem">Details were written to the system log. Include a bug report if this keeps happening.</string>
+    <string name="next_step_resume_install">Try again to resume where it stopped.</string>
+
+    <string name="check_stage_connecting">Connecting to update service…</string>
+    <string name="check_stage_listing_releases">Fetching release list from <xliff:g id="host" example="api.github.com">%2$s</xliff:g> (page <xliff:g id="page" example="1">%1$d</xliff:g>)…</string>
+    <string name="check_stage_reading_release">Reading release <xliff:g id="tag" example="20261118.1447.7-tb">%1$s</xliff:g>…</string>
+    <string name="check_stage_indexing_running_slot">Checking installed partitions (<xliff:g id="done" example="3">%1$d</xliff:g>/<xliff:g id="total" example="12">%2$d</xliff:g>)…</string>
 
     <string name="channel_install_progress">Install progress</string>
     <string name="channel_update_status">Update status</string>

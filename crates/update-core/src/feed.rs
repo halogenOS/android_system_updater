@@ -49,14 +49,17 @@ impl FeedBound {
 }
 
 /// The releases published by a feed. `P` is the description of a failed transfer given by the
-/// feed, and `D` the description of bytes from the feed that differ from the file listed by
-/// the feed.
-pub trait ReleaseFeed<P, D>: Send + Sync {
-    /// The releases published by the feed, newest first, at least back to `bound`.
-    fn read_published_since(
-        &self,
+/// feed, `D` the description of bytes from the feed that differ from the file listed by the
+/// feed, and `L` what the feed tells of each part of its list of releases as it reads it.
+pub trait ReleaseFeed<P, D, L>: Send + Sync {
+    /// The releases published by the feed, newest first, at least back to `bound`. A walk that
+    /// is watched passes `on_listing`, which the feed calls with each part of its list before it
+    /// reads that part.
+    fn read_published_since<'a>(
+        &'a self,
         bound: FeedBound,
-    ) -> BoxFuture<'_, Result<Vec<PublishedRelease>, FeedFailure<P, D>>>;
+        on_listing: Option<&'a (dyn Fn(L) + Sync)>,
+    ) -> BoxFuture<'a, Result<Vec<PublishedRelease>, FeedFailure<P, D>>>;
 
     /// Reads the manifest text of `release` and checks it against the SHA-256 listed by the feed.
     fn read_manifest<'a>(

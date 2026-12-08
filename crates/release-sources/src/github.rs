@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::iter;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -128,8 +130,15 @@ impl GithubReleases {
 
     async fn read_page(
         &self,
-        number: usize,
+        number: NonZeroUsize,
+        on_listing: Option<&(dyn Fn(ListedPage) + Sync)>,
     ) -> Result<Vec<GithubRelease>, FeedFailure<HostProblem, HostDifference>> {
+        if let (Some(on_listing), Some(host)) = (on_listing, self.releases.host_str()) {
+            on_listing(ListedPage {
+                host: host.to_owned(),
+                number,
+            });
+        }
         let mut address = self.releases.clone();
         {
             let mut query = address.query_pairs_mut();
@@ -175,13 +184,22 @@ impl GithubReleases {
         walk().await
     }
 
-    fn read_stored_releases(&self, number: usize) -> Option<StoredReleases> {
+    fn read_stored_releases(&self, number: NonZeroUsize) -> Option<StoredReleases> {
         let page = self.pages.as_ref()?.read_stored_page(number)?;
         Some(StoredReleases {
             releases: serde_json::from_str(&page.body).ok()?,
             entity_tag: page.entity_tag,
         })
     }
+}
+
+/// A page of the list of releases that the feed reads.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ListedPage {
+    /// The host that lists the releases.
+    pub host: String,
+    /// The number of the page, from 1.
+    pub number: NonZeroUsize,
 }
 
 struct StoredReleases {
@@ -277,16 +295,17 @@ fn parse_published_release(listed: GithubRelease) -> Option<PublishedRelease> {
     })
 }
 
-impl ReleaseFeed<HostProblem, HostDifference> for GithubReleases {
-    fn read_published_since(
-        &self,
+impl ReleaseFeed<HostProblem, HostDifference, ListedPage> for GithubReleases {
+    fn read_published_since<'a>(
+        &'a self,
         bound: FeedBound,
-    ) -> BoxFuture<'_, Result<Vec<PublishedRelease>, FeedFailure<HostProblem, HostDifference>>>
+        on_listing: Option<&'a (dyn Fn(ListedPage) + Sync)>,
+    ) -> BoxFuture<'a, Result<Vec<PublishedRelease>, FeedFailure<HostProblem, HostDifference>>>
     {
         self.walk_alone(async move || {
             let mut releases = Vec::new();
-            for number in 1.. {
-                let page = self.read_page(number).await?;
+            for number in iter::successors(Some(NonZeroUsize::MIN), |page| page.checked_add(1)) {
+                let page = self.read_page(number, on_listing).await?;
                 let last = page.len() < RELEASES_PER_PAGE;
                 let published: Vec<_> = page
                     .into_iter()

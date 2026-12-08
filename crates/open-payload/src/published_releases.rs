@@ -13,7 +13,7 @@ use release_sources::{
     AddressError, Difference, GitBlobs, GithubReleases, Host, HostDifference, HostProblem,
     HttpHost, PageCache, StockArchives, TlsSetupFailure, TrustRoots, TrustRootsFailure,
 };
-use running_slot::{PartitionOpener, RunningSlot};
+use running_slot::{IndexProgress, PartitionOpener, RunningSlot};
 use sha256::Sha256Digest;
 use tokio::task::JoinHandle;
 use update_core::{
@@ -21,9 +21,13 @@ use update_core::{
     PieceStore, Reading, RunningBuild, Session, care_map, read_offered_release, run_blocking,
 };
 
+use crate::check_stage::WalkStages;
 use crate::join_causes;
 use crate::session_body::SessionBody;
-use crate::{InvalidRelease, LocalFault, PayloadSession, Problem, SessionOpener, SessionReporter};
+use crate::{
+    CheckReport, InvalidRelease, LocalFault, PayloadSession, Problem, SessionOpener,
+    SessionReporter,
+};
 
 /// The name sent by updaterd to hosts as its `User-Agent`. It does not contain a device or
 /// build, so that hosts cannot tell phones apart by it.
@@ -83,13 +87,18 @@ impl PublishedReleases {
     }
 
     /// The releases in `channel` for the running build. The download size of the offered release
-    /// leaves out the pieces that the running slot holds, read and hashed for it.
+    /// leaves out the pieces that the running slot holds, read and hashed for it. It reports the
+    /// stages it reaches to `report`.
     ///
     /// # Errors
     ///
     /// Fails when the releases cannot be read; updaterd logs the cause.
-    pub async fn check(&self, channel: Channel) -> Result<CheckOutcome, Problem> {
-        let outcome = update_core::check(&self.feed, channel, &self.running)
+    pub async fn check(
+        &self,
+        channel: Channel,
+        report: &dyn CheckReport,
+    ) -> Result<CheckOutcome, Problem> {
+        let outcome = update_core::check(&self.feed, channel, &self.running, &WalkStages(report))
             .await
             .map_err(|failure| {
                 log::warn!(
@@ -104,15 +113,22 @@ impl PublishedReleases {
         });
         Ok(match offered {
             Some(release) => {
-                let slot = self.index_running_slot(&release).await;
+                let report_indexed = |progress: IndexProgress| report.report_stage(progress.into());
+                let slot = self
+                    .index_running_slot(&release, Some(&report_indexed))
+                    .await;
                 outcome.with_offered_pieces_held(&|piece| slot.holds(piece))
             }
             None => outcome,
         })
     }
 
-    async fn index_running_slot(&self, release: &Release) -> RunningSlot {
-        RunningSlot::index(release, Arc::clone(&self.running_slot)).await
+    async fn index_running_slot(
+        &self,
+        release: &Release,
+        report: Option<&(dyn Fn(IndexProgress) + Sync)>,
+    ) -> RunningSlot {
+        RunningSlot::index(release, Arc::clone(&self.running_slot), report).await
     }
 
     fn build_piece_sources(
@@ -170,7 +186,7 @@ impl SessionOpener for PublishedReleases {
             Problem::LocalFault(LocalFault::StorageFails)
         })?;
         let release = Arc::clone(offered.release());
-        let running_slot = self.index_running_slot(&release).await;
+        let running_slot = self.index_running_slot(&release, None).await;
         let sources = self
             .build_piece_sources(&tag, &release, running_slot, stock_folder)
             .map_err(|failure| {
@@ -248,7 +264,8 @@ impl StartFailure {
     #[must_use]
     pub fn fault(&self) -> LocalFault {
         match self {
-            Self::TrustRoots(_) | Self::Tls(_) => LocalFault::TlsSetupFails,
+            Self::TrustRoots(_) => LocalFault::TrustedCertificatesUnreadable,
+            Self::Tls(_) => LocalFault::TlsSetupFails,
             Self::Address(_) => LocalFault::NoReleaseRepository,
         }
     }
@@ -273,3 +290,7 @@ impl Error for StartFailure {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "published_releases/tests.rs"]
+mod tests;

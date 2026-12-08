@@ -9,6 +9,7 @@ import android.net.ConnectivityManager
 import android.os.Build
 import android.os.PowerManager
 import android.util.AtomicFile
+import custom.updater.binder.ServiceFinder
 import custom.updater.check.UpdateChecker
 import custom.updater.daemon.UpdaterDaemon
 import custom.updater.engine.UpdateEngineController
@@ -41,10 +42,11 @@ class Updater(context: Context, val scope: CoroutineScope) {
         file = AtomicFile(File(context.createDeviceProtectedStorageContext().filesDir, RECORD_FILE_NAME)),
         io = Dispatchers.IO,
     )
-    val engine = UpdateEngineController(scope, Dispatchers.IO)
+    private val finder = ServiceFinder(Dispatchers.IO)
+    val engine = UpdateEngineController(scope, finder)
     val notifications = UpdateNotifications(context)
     val jobs = UpdateJobs(context, context.getSystemService(JobScheduler::class.java))
-    private val daemon = UpdaterDaemon(Dispatchers.IO)
+    private val daemon = UpdaterDaemon(Dispatchers.IO, finder)
     val checker = UpdateChecker(records, daemon)
     val installer = Installer(
         scope = scope,

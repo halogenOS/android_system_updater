@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 byte-file.workspace = true
+http.workspace = true
 log.workspace = true
 payload-server.workspace = true
 release.workspace = true
@@ -19,7 +20,6 @@ transfer-retry.workspace = true
 update-core.workspace = true
 
 [dev-dependencies]
-http.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 url.workspace = true

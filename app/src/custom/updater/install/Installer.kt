@@ -14,6 +14,7 @@ import custom.updater.engine.EngineStatus
 import custom.updater.engine.PayloadSource
 import custom.updater.engine.UpdateEngineController
 import custom.updater.problem.DaemonFault
+import custom.updater.problem.DaemonUnreachable
 import custom.updater.problem.UpdateProblem
 import custom.updater.problem.technicalSummary
 import custom.updater.record.InstallAttempt
@@ -365,8 +366,11 @@ class Installer(
     }
 
     private suspend fun reportApplied(payload: OpenedPayload?): SessionEnd.Applied {
-        val report = payload?.reportApplied()
-            ?: AppliedReport.Refused(UpdateProblem.DaemonUnavailable("the payload did not open"))
+        val report = payload?.reportApplied() ?: AppliedReport.Refused(
+            UpdateProblem.DaemonUnavailable(DaemonUnreachable.PAYLOAD_NOT_OPEN).also {
+                Log.e(TAG, "update_engine applied the update while no payload of updaterd was open")
+            },
+        )
         return SessionEnd.Applied((report as? AppliedReport.Refused)?.problem)
     }
 

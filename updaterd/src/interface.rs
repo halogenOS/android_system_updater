@@ -9,7 +9,7 @@ use custom_updater::aidl::custom::updater::{
     BuildKind::BuildKind, Channel::Channel, ChannelRelease::ChannelRelease,
     ChannelReleases::ChannelReleases, HostAnswer::HostAnswer, HostFailure::HostFailure,
     HostProblem::HostProblem, InvalidRelease::InvalidRelease, LocalFault::LocalFault,
-    PayloadLocation::PayloadLocation, Problem::Problem, Reading::Reading,
+    PayloadLocation::PayloadLocation, Problem::Problem, RateLimit::RateLimit, Reading::Reading,
     ReleaseFacts::ReleaseFacts, RetryLater::RetryLater, Verdict::Verdict,
 };
 use open_payload::{EndFailure, HostFault, convert_to_signed_count};
@@ -137,19 +137,34 @@ fn convert_host_answer(answer: open_payload::HostAnswer) -> HostAnswer {
         open_payload::HostAnswer::ClientRefused => HostAnswer::Failure(HostFailure::CLIENT_REFUSED),
         open_payload::HostAnswer::Status(status) => HostAnswer::Status(i32::from(status)),
         open_payload::HostAnswer::RetryLater { status, wait } => {
-            match convert_to_whole_seconds(wait) {
-                Some(seconds) => HostAnswer::RetryLater(RetryLater {
-                    status: i32::from(status),
-                    retryAfterSeconds: seconds,
-                }),
+            match convert_retry_later(status, wait) {
+                Some(retry_later) => HostAnswer::RetryLater(retry_later),
                 None => HostAnswer::Failure(HostFailure::UNREADABLE),
             }
         }
+        open_payload::HostAnswer::RateLimited { status, wait: None } => {
+            HostAnswer::RateLimited(RateLimit::Status(i32::from(status)))
+        }
+        open_payload::HostAnswer::RateLimited {
+            status,
+            wait: Some(wait),
+        } => match convert_retry_later(status, wait) {
+            Some(retry_later) => HostAnswer::RateLimited(RateLimit::RetryLater(retry_later)),
+            None => HostAnswer::Failure(HostFailure::UNREADABLE),
+        },
         open_payload::HostAnswer::EndedEarly => HostAnswer::Failure(HostFailure::ENDED_EARLY),
         open_payload::HostAnswer::OtherBytes => HostAnswer::Failure(HostFailure::OTHER_BYTES),
         open_payload::HostAnswer::OtherRange => HostAnswer::Failure(HostFailure::OTHER_RANGE),
         open_payload::HostAnswer::Unreadable => HostAnswer::Failure(HostFailure::UNREADABLE),
     }
+}
+
+/// The answer with `status` and `wait`; none when the wait is beyond a `long` of seconds.
+fn convert_retry_later(status: u16, wait: Duration) -> Option<RetryLater> {
+    convert_to_whole_seconds(wait).map(|seconds| RetryLater {
+        status: i32::from(status),
+        retryAfterSeconds: seconds,
+    })
 }
 
 /// `wait` in whole seconds, rounded up so that a wait sent by the host never becomes zero
@@ -187,7 +202,20 @@ pub(crate) fn convert_local_fault(fault: open_payload::LocalFault) -> LocalFault
         open_payload::LocalFault::ServingFails => LocalFault::SERVING_FAILS,
         open_payload::LocalFault::TlsSetupFails => LocalFault::TLS_SETUP_FAILS,
         open_payload::LocalFault::LocalCopyUnreadable => LocalFault::LOCAL_COPY_UNREADABLE,
+        open_payload::LocalFault::UpdateKeysUnreadable => LocalFault::UPDATE_KEYS_UNREADABLE,
+        open_payload::LocalFault::TrustedCertificatesUnreadable => {
+            LocalFault::TRUSTED_CERTIFICATES_UNREADABLE
+        }
     }
+}
+
+/// `count` as the `int` of a report to `ICheckListener`; none, logged, beyond an `int`.
+pub(crate) fn convert_to_listener_count(count: usize) -> Option<i32> {
+    i32::try_from(count)
+        .inspect_err(|_beyond_int| {
+            log::warn!("the count {count} of a stage of the check is beyond the interface");
+        })
+        .ok()
 }
 
 pub(crate) fn convert_end_failure_to_status(failure: EndFailure) -> Status {

@@ -342,7 +342,7 @@ fn a_close_drops_an_open_that_has_not_completed() {
     let closed = harness.runtime.block_on(async {
         tokio::select! {
             closed = ender.end(Ending::Closed) => closed,
-            () = sleep(Duration::from_secs(3600)) => {
+            () = sleep(Duration::from_hours(1)) => {
                 panic!("the close waits for an open that never completes")
             }
         }

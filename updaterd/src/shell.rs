@@ -1,19 +1,22 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 //! `cmd custom.updater.IUpdater`, compiled only into debuggable builds: `check <channel>` shows
-//! what a check finds, and `open <tag>` opens the payload of a release, shows the arguments of
-//! `update_engine_client` that apply it and leaves it open until the input of the command ends.
-//! The input line `applied` reports the payload applied before the input ends.
+//! each stage that a check reaches and what it finds, and `open <tag>` opens the payload of a
+//! release, shows the arguments of `update_engine_client` that apply it and leaves it open until
+//! the input of the command ends. The input line `applied` reports the payload applied before
+//! the input ends.
 
 use std::ffi::CStr;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::panic;
 use std::sync::{Arc, mpsc};
+use std::thread;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use binder::StatusCode;
 use custom_updater::aidl::custom::updater::Problem::Problem;
-use open_payload::{OpenPayload, PayloadListener, PayloadLocation};
+use open_payload::{CheckReport, CheckStage, OpenPayload, PayloadListener, PayloadLocation};
 use release::ReleaseTag;
 use update_core::{Channel, DownloadProgress};
 
@@ -39,7 +42,7 @@ pub(crate) fn run(
         return Err(StatusCode::BAD_VALUE);
     };
     let written = match command {
-        Command::Check(channel) => writeln!(stdout, "{:#?}", service.check_channel(channel)),
+        Command::Check(channel) => check(service, channel, stdout),
         Command::Open(tag) => open(service, tag, stdin, stdout),
     };
     written.map_err(|_output_gone| StatusCode::DEAD_OBJECT)
@@ -61,6 +64,34 @@ fn write_usage(out: &mut dyn Write) -> io::Result<()> {
     let channels: Vec<_> = Channel::ALL.iter().map(Channel::to_string).collect();
     writeln!(out, "usage: check {}", channels.join("|"))?;
     writeln!(out, "       open <release tag>")
+}
+
+/// Runs the check on its own thread and shows each stage as the check reaches it, then what the
+/// check found.
+fn check(service: &UpdaterService, channel: Channel, stdout: &mut dyn Write) -> io::Result<()> {
+    let (reached, reaching) = mpsc::channel();
+    thread::scope(|scope| {
+        let checking =
+            scope.spawn(move || service.check_channel(channel, &ShellCheckReport(reached)));
+        for stage in reaching {
+            writeln!(stdout, "{stage:?}")?;
+            stdout.flush()?;
+        }
+        let found = checking
+            .join()
+            .unwrap_or_else(|panicked| panic::resume_unwind(panicked));
+        writeln!(stdout, "{found:#?}")
+    })
+}
+
+struct ShellCheckReport(mpsc::Sender<CheckStage>);
+
+impl CheckReport for ShellCheckReport {
+    fn report_stage(&self, stage: CheckStage) {
+        if let Err(unshown) = self.0.send(stage) {
+            log::info!("the shell ended before the stage {:?} was shown", unshown.0);
+        }
+    }
 }
 
 enum Heard {

@@ -10,8 +10,8 @@ use release::ReleaseTag;
 use crate::offered::OfferedRelease;
 use crate::verdict::read_release;
 use crate::{
-    Channel, FeedBound, FeedFailure, InvalidRelease, NotOffered, PartitionTimeError, Piece,
-    PublishedRelease, Reading, ReleaseFeed, RunningBuild,
+    Channel, CheckProgress, FeedBound, FeedFailure, InvalidRelease, NotOffered, PartitionTimeError,
+    Piece, PublishedRelease, Reading, ReleaseFeed, RunningBuild,
 };
 
 /// A published release with what updaterd read of its manifest.
@@ -104,20 +104,26 @@ impl<P: Error + 'static, D: Error + 'static> Error for ReadFailure<P, D> {
 /// Walks the releases in `channel` for the device of `running`, newest first, and reads each
 /// manifest until one is offered or one is not newer than `running`. Then it finds the release of
 /// the running build among the releases for the device in every channel, which reads one more
-/// manifest when the walk did not read it.
+/// manifest when the walk did not read it. It reports each part of the list of the feed and
+/// each manifest to `progress` before it reads it.
 ///
 /// # Errors
 ///
 /// Fails when the feed cannot list the published releases or send a manifest, and when the
 /// running build cannot be compared with a release. A manifest longer than the feed reads is not
 /// a failure of the check: that release is invalid.
-pub async fn check<P, D>(
-    feed: &dyn ReleaseFeed<P, D>,
+pub async fn check<P, D, L>(
+    feed: &dyn ReleaseFeed<P, D, L>,
     channel: Channel,
     running: &RunningBuild,
+    progress: &dyn CheckProgress<L>,
 ) -> Result<CheckOutcome, ReadFailure<P, D>> {
+    let on_listing = |part| progress.listing(part);
     let published: Vec<_> = feed
-        .read_published_since(FeedBound::PublishedAfter(running.built_at))
+        .read_published_since(
+            FeedBound::PublishedAfter(running.built_at),
+            Some(&on_listing),
+        )
         .await
         .map_err(ReadFailure::Feed)?
         .into_iter()
@@ -131,14 +137,14 @@ pub async fn check<P, D>(
     candidates.sort_by_key(|release| Reverse(release.tag));
     let mut judged = Vec::new();
     for published in candidates {
-        let reading = judge_published_release(feed, running, &published).await?;
+        let reading = judge_published_release(feed, running, &published, Some(progress)).await?;
         let ends_walk = reading.ends_check_walk();
         judged.push(JudgedRelease { published, reading });
         if ends_walk {
             break;
         }
     }
-    let running_tag = find_running_release(feed, running, published, &judged).await;
+    let running_tag = find_running_release(feed, running, published, &judged, progress).await;
     Ok(CheckOutcome {
         judged,
         running: running_tag,
@@ -151,11 +157,12 @@ pub async fn check<P, D>(
 /// build is published soon after the build, and the search stops at the first release built
 /// after `running`: a tag orders releases by their build time. A manifest that cannot be read
 /// ends the search without a tag, logged, so that the outcome of the walk stays usable.
-async fn find_running_release<P, D>(
-    feed: &dyn ReleaseFeed<P, D>,
+async fn find_running_release<P, D, L>(
+    feed: &dyn ReleaseFeed<P, D, L>,
     running: &RunningBuild,
     mut published: Vec<PublishedRelease>,
     judged: &[JudgedRelease],
+    progress: &dyn CheckProgress<L>,
 ) -> Option<ReleaseTag> {
     if let Some(found) = judged
         .iter()
@@ -170,7 +177,8 @@ async fn find_running_release<P, D>(
     });
     published.sort_by_key(|release| release.tag);
     for release in published {
-        let built_at = match judge_published_release(feed, running, &release).await {
+        let judged = judge_published_release(feed, running, &release, Some(progress)).await;
+        let built_at = match judged {
             Ok(reading) => reading.built_at(),
             Err(failure) => {
                 log::warn!(
@@ -189,11 +197,17 @@ async fn find_running_release<P, D>(
     None
 }
 
-async fn judge_published_release<P, D>(
-    feed: &dyn ReleaseFeed<P, D>,
+/// What `running` reads of the manifest of `published`. A check that is watched passes
+/// `progress`, which hears of the manifest before it is read.
+async fn judge_published_release<P, D, L>(
+    feed: &dyn ReleaseFeed<P, D, L>,
     running: &RunningBuild,
     published: &PublishedRelease,
+    progress: Option<&dyn CheckProgress<L>>,
 ) -> Result<Reading, ReadFailure<P, D>> {
+    if let Some(progress) = progress {
+        progress.reading(published.tag);
+    }
     match feed.read_manifest(published).await {
         Ok(text) => read_release(running, published, &text).map_err(ReadFailure::RunningPartition),
         Err(FeedFailure::TooLarge { size, limit }) => Ok(Reading::NotOffered(NotOffered::Invalid(
@@ -241,19 +255,19 @@ impl<P: Error + 'static, D: Error + 'static> Error for OpenRefusal<P, D> {
 ///
 /// Fails when the release cannot be read and judged, when the feed does not publish such a release,
 /// or when the release is not offered.
-pub async fn read_offered_release<P, D>(
-    feed: &dyn ReleaseFeed<P, D>,
+pub async fn read_offered_release<P, D, L>(
+    feed: &dyn ReleaseFeed<P, D, L>,
     running: &RunningBuild,
     tag: ReleaseTag,
 ) -> Result<OfferedRelease, OpenRefusal<P, D>> {
     let published = feed
-        .read_published_since(FeedBound::TagFrom(tag))
+        .read_published_since(FeedBound::TagFrom(tag), None)
         .await
         .map_err(|failure| OpenRefusal::Read(ReadFailure::Feed(failure)))?
         .into_iter()
         .find(|release| release.tag == tag && release.device == running.device)
         .ok_or(OpenRefusal::NotPublished)?;
-    match judge_published_release(feed, running, &published)
+    match judge_published_release(feed, running, &published, None)
         .await
         .map_err(OpenRefusal::Read)?
     {

@@ -4,6 +4,7 @@
 package custom.updater.ui
 
 import custom.updater.check.CheckState
+import custom.updater.daemon.CheckStage
 import custom.updater.engine.EngineState
 import custom.updater.install.DownloadProgress
 import custom.updater.install.InstallProgress
@@ -68,9 +69,13 @@ sealed interface MainScreen {
         val checked: Boolean,
         val newestNotOffered: PublishedRelease?,
         val lastCheckedAt: Instant?,
-        val checking: Boolean,
+        /** The stage of the check that runs, or null while none runs. */
+        val stage: CheckStage?,
         val problem: UpdateProblem?,
-    ) : MainScreen
+    ) : MainScreen {
+        val checking: Boolean
+            get() = stage != null
+    }
 }
 
 data class InstallerView(
@@ -128,7 +133,7 @@ fun deriveMainScreen(
             checked = report != null,
             newestNotOffered = report?.newest?.takeIf { it.tag != runningTag && it.offered == null },
             lastCheckedAt = record.lastCheckedAt,
-            checking = check.running,
+            stage = check.stage,
             problem = check.failure?.takeIf { it.channel == record.channel }?.problem,
         )
     }

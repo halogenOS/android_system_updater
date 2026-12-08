@@ -7,14 +7,14 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.RemoteException
-import android.os.ServiceManager
 import android.os.UpdateEngine
 import android.os.UpdateEngineCallback
 import android.util.Log
+import custom.updater.binder.ServiceFinder
+import custom.updater.binder.ServiceLookup
 import kotlin.coroutines.resume
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,7 +24,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 
 sealed interface EngineCall {
     data object Accepted : EngineCall
@@ -56,7 +55,7 @@ fun interface EngineEventListener {
 
 class UpdateEngineController(
     private val scope: CoroutineScope,
-    private val io: CoroutineDispatcher,
+    private val finder: ServiceFinder,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val mutableState = MutableStateFlow<EngineState?>(null)
@@ -103,7 +102,7 @@ class UpdateEngineController(
     private suspend fun bindWhileReachable() {
         var rebindDelay = FIRST_REBIND_DELAY
         while (true) {
-            val service = ServiceManager.checkService(SERVICE_NAME) ?: waitForService() ?: return
+            val service = findService() ?: return
             mutableReach.value = EngineReach.CONNECTING
             when (bindTo()) {
                 Binding.BOUND -> {
@@ -127,11 +126,35 @@ class UpdateEngineController(
         }
     }
 
-    private suspend fun waitForService(): IBinder? {
+    /**
+     * update_engine once it is registered, reported unreachable while it is not, or null once servicemanager refuses
+     * or fails the lookup.
+     */
+    private suspend fun findService(): IBinder? {
+        val lookup = finder.awaitBootService(SERVICE_NAME) {
+            Log.w(TAG, "$SERVICE_NAME is not registered, this app waits for it")
+            mutableReach.value = EngineReach.UNREACHABLE
+        }
+        return when (lookup) {
+            is ServiceLookup.Registered -> lookup.binder
+            ServiceLookup.ThroughAccessor -> {
+                Log.e(TAG, "servicemanager hands out $SERVICE_NAME through an accessor, which this app does not use")
+                markUnreachable()
+            }
+            is ServiceLookup.FindRefused -> {
+                Log.e(TAG, "servicemanager does not let this app find $SERVICE_NAME", lookup.refusal)
+                markUnreachable()
+            }
+            is ServiceLookup.ManagerFailed -> {
+                Log.e(TAG, "servicemanager failed to look up $SERVICE_NAME", lookup.failure)
+                markUnreachable()
+            }
+        }
+    }
+
+    private fun markUnreachable(): Nothing? {
         mutableReach.value = EngineReach.UNREACHABLE
-        val service = withContext(io) { ServiceManager.waitForService(SERVICE_NAME) }
-        if (service == null) Log.e(TAG, "the service manager cannot wait for $SERVICE_NAME")
-        return service
+        return null
     }
 
     private fun bindTo(): Binding {
@@ -190,6 +213,7 @@ class UpdateEngineController(
         binding++
         cleanup = CleanupProgress.NotRunning
         unbind()
+        mutableReach.value = EngineReach.CONNECTING
         mutableState.value = null
         deliver(EngineEvent.Disconnected)
     }

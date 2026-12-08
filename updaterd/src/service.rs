@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use binder::{BinderFeatures, ExceptionCode, Interface, LazyServiceGuard, Status, Strong};
 use custom_updater::aidl::custom::updater::{
-    Channel::Channel, CheckResult::CheckResult, IPayload::BnPayload, IPayload::IPayload,
-    IPayloadListener::IPayloadListener, IUpdater::IUpdater, Problem::Problem,
+    Channel::Channel, CheckResult::CheckResult, ICheckListener::ICheckListener,
+    IPayload::BnPayload, IPayload::IPayload, IPayloadListener::IPayloadListener,
+    IUpdater::IUpdater, Problem::Problem,
 };
 use open_payload::{
-    EndFailure, OpenPayload, PayloadEnder, PayloadListener, PayloadLocation, PayloadSetup,
-    PublishedReleases,
+    CheckReport, CheckStage, EndFailure, LocalFault, OpenPayload, PayloadEnder, PayloadListener,
+    PayloadLocation,
 };
 use release::ReleaseTag;
 use tokio::runtime::Handle;
@@ -18,20 +19,19 @@ use update_core::{DownloadProgress, PoisonTolerantMutex};
 
 use crate::interface::{
     convert_channel_releases, convert_download_progress, convert_end_failure_to_status,
-    convert_local_fault, convert_payload_location, convert_problem, read_channel,
+    convert_local_fault, convert_payload_location, convert_problem, convert_to_listener_count,
+    read_channel,
 };
+use crate::updater::LazySetup;
 
 pub(crate) struct UpdaterService {
     runtime: Handle,
-    setup: Result<Arc<PayloadSetup<PublishedReleases>>, open_payload::LocalFault>,
+    setup: LazySetup,
     opened_last: PoisonTolerantMutex<Option<PayloadEnder>>,
 }
 
 impl UpdaterService {
-    pub(crate) fn new(
-        runtime: Handle,
-        setup: Result<Arc<PayloadSetup<PublishedReleases>>, open_payload::LocalFault>,
-    ) -> Self {
+    pub(crate) fn new(runtime: Handle, setup: LazySetup) -> Self {
         Self {
             runtime,
             setup,
@@ -39,26 +39,33 @@ impl UpdaterService {
         }
     }
 
-    /// The releases in `channel` for the running build. It blocks, so it runs on a binder thread.
-    pub(crate) fn check_channel(&self, channel: update_core::Channel) -> CheckResult {
-        let setup = match &self.setup {
-            Ok(setup) => setup,
-            Err(fault) => {
-                return CheckResult::Problem(Problem::LocalFault(convert_local_fault(*fault)));
+    /// The releases in `channel` for the running build, with each stage that the check reaches
+    /// reported to `report`. It blocks, so it runs on a binder thread.
+    pub(crate) fn check_channel(
+        &self,
+        channel: update_core::Channel,
+        report: &dyn CheckReport,
+    ) -> CheckResult {
+        self.runtime.block_on(async {
+            let setup = match self.setup.read().await {
+                Ok(setup) => setup,
+                Err(fault) => {
+                    return CheckResult::Problem(Problem::LocalFault(convert_local_fault(fault)));
+                }
+            };
+            match setup.opener.check(channel, report).await {
+                Ok(outcome) => CheckResult::Releases(convert_channel_releases(&outcome)),
+                Err(failure) => CheckResult::Problem(convert_problem(&failure)),
             }
-        };
-        match self.runtime.block_on(setup.opener.check(channel)) {
-            Ok(outcome) => CheckResult::Releases(convert_channel_releases(&outcome)),
-            Err(failure) => CheckResult::Problem(convert_problem(&failure)),
-        }
+        })
     }
 
     pub(crate) fn open(
         &self,
         tag: ReleaseTag,
         listener: Arc<dyn PayloadListener>,
-    ) -> Result<OpenPayload, open_payload::LocalFault> {
-        let setup = Arc::clone(self.setup.as_ref().map_err(|fault| *fault)?);
+    ) -> Result<OpenPayload, LocalFault> {
+        let setup = Arc::clone(self.runtime.block_on(self.setup.read())?);
         Ok(self.opened_last.with(|opened_last| {
             let payload = OpenPayload::open(
                 self.runtime.clone(),
@@ -88,8 +95,15 @@ impl Interface for UpdaterService {
 }
 
 impl IUpdater for UpdaterService {
-    fn check(&self, channel: Channel) -> binder::Result<CheckResult> {
-        Ok(self.check_channel(read_channel(channel)?))
+    fn check(
+        &self,
+        channel: Channel,
+        listener: &Strong<dyn ICheckListener>,
+    ) -> binder::Result<CheckResult> {
+        Ok(self.check_channel(
+            read_channel(channel)?,
+            &BinderCheckListener(listener.clone()),
+        ))
     }
 
     fn openPayload(
@@ -136,6 +150,31 @@ impl IPayload for PayloadBinder {
     }
 }
 
+struct BinderCheckListener(Strong<dyn ICheckListener>);
+
+impl CheckReport for BinderCheckListener {
+    fn report_stage(&self, stage: CheckStage) {
+        match stage {
+            CheckStage::ListingReleases { host, page } => {
+                if let Some(page) = convert_to_listener_count(page.get()) {
+                    report(self.0.onListingReleases(&host, page));
+                }
+            }
+            CheckStage::ReadingRelease(tag) => {
+                report(self.0.onReadingRelease(&tag.to_string()));
+            }
+            CheckStage::IndexingRunningSlot { indexed, total } => {
+                if let (Some(indexed), Some(total)) = (
+                    convert_to_listener_count(indexed),
+                    convert_to_listener_count(total),
+                ) {
+                    report(self.0.onIndexingRunningSlot(indexed, total));
+                }
+            }
+        }
+    }
+}
+
 struct BinderListener(Strong<dyn IPayloadListener>);
 
 impl PayloadListener for BinderListener {
@@ -168,6 +207,6 @@ impl PayloadListener for BinderListener {
 /// listener has ended.
 fn report(delivered: binder::Result<()>) {
     if let Err(status) = delivered {
-        log::warn!("the report cannot be delivered to the listener of the payload: {status:?}");
+        log::warn!("the report cannot be delivered to the listener of the app: {status:?}");
     }
 }

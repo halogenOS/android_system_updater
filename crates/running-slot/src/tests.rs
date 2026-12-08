@@ -186,7 +186,7 @@ impl RetryReport<()> for NoRetries {
 async fn index(release: &Release, opener: FakeOpener) -> (RunningSlot, Arc<FakeOpener>) {
     let opener = Arc::new(opener);
     let shared: Arc<dyn PartitionOpener> = Arc::<FakeOpener>::clone(&opener);
-    let slot = RunningSlot::index(release, shared).await;
+    let slot = RunningSlot::index(release, shared, None).await;
     (slot, opener)
 }
 
@@ -278,6 +278,33 @@ mod whole_images {
         assert!(slot.holds(&whole_piece(&boot)));
         assert!(!slot.holds(&whole_piece(&dtbo)));
         assert!(!slot.holds(&whole_piece(&vbmeta)));
+    }
+
+    #[tokio::test]
+    async fn the_index_reports_each_partition_it_has_read() {
+        let boot = build_boot();
+        let dtbo = incompressible(4096, 2);
+        let release = build_release(
+            [
+                (parse_partition("boot"), build_shipped_image(&boot)),
+                (parse_partition("dtbo"), build_shipped_image(&dtbo)),
+            ]
+            .into(),
+        );
+        let opener: Arc<dyn PartitionOpener> = Arc::new(
+            FakeOpener::new()
+                .with_partition("boot", &boot)
+                .refusing("dtbo", io::ErrorKind::NotFound),
+        );
+        let reported = std::sync::Mutex::new(Vec::new());
+        let report = |progress| reported.lock().unwrap().push(progress);
+        let slot = RunningSlot::index(&release, opener, Some(&report)).await;
+        assert!(slot.holds(&whole_piece(&boot)));
+        let progress = |indexed| IndexProgress { indexed, total: 2 };
+        assert_eq!(
+            reported.into_inner().unwrap(),
+            [progress(0), progress(1), progress(2)]
+        );
     }
 
     #[tokio::test]

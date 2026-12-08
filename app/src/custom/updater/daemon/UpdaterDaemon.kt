@@ -3,9 +3,9 @@
 
 package custom.updater.daemon
 
+import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.RemoteException
-import android.os.ServiceManager
 import android.os.ServiceSpecificException
 import android.util.Log
 import custom.updater.IPayload
@@ -13,7 +13,10 @@ import custom.updater.IPayloadListener
 import custom.updater.IUpdater
 import custom.updater.PayloadLocation
 import custom.updater.Problem
+import custom.updater.binder.ServiceFinder
+import custom.updater.binder.ServiceLookup
 import custom.updater.engine.PayloadSource
+import custom.updater.problem.DaemonUnreachable
 import custom.updater.problem.UpdateProblem
 import custom.updater.release.ByteCount
 import custom.updater.release.ChannelReport
@@ -24,11 +27,13 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val TAG = "UpdaterDaemon"
@@ -63,21 +68,19 @@ class OpenedPayload private constructor(
     private val death: IBinder.DeathRecipient,
 ) {
     suspend fun reportApplied(): AppliedReport = withContext(io) {
-        try {
-            payload.applied()
-            AppliedReport.CareMapWritten
-        } catch (refusal: ServiceSpecificException) {
-            AppliedReport.Refused(
-                refusal.errorCode.toByteOrNull()?.toDaemonFault()?.let(UpdateProblem::DaemonFailed)
-                    ?: UpdateProblem.DaemonUnavailable(refusal.message ?: "applied refused"),
-            )
-        } catch (failure: RemoteException) {
-            AppliedReport.Refused(UpdateProblem.DaemonUnavailable(failure.message ?: "updaterd died"))
-        } catch (refusal: IllegalStateException) {
-            AppliedReport.Refused(UpdateProblem.DaemonUnavailable(refusal.message ?: "payload not sent"))
-        } catch (refusal: SecurityException) {
-            AppliedReport.Refused(UpdateProblem.DaemonUnavailable(refusal.message ?: "updaterd refused this app"))
+        when (val answer = callDaemon(::reportAppliedToDaemon)) {
+            is DaemonAnswer.Answered -> answer.value
+            is DaemonAnswer.Failed -> AppliedReport.Refused(answer.problem)
         }
+    }
+
+    /** updaterd refuses the report with IllegalStateException when it does not serve the payload, IPayload.aidl. */
+    private fun reportAppliedToDaemon(): AppliedReport = try {
+        payload.applied()
+        AppliedReport.CareMapWritten
+    } catch (notServed: IllegalStateException) {
+        Log.e(TAG, "updaterd does not serve the payload that this app reports applied", notServed)
+        AppliedReport.Refused(UpdateProblem.DaemonUnavailable(DaemonUnreachable.PAYLOAD_NOT_OPEN))
     }
 
     internal fun close() {
@@ -97,9 +100,23 @@ class OpenedPayload private constructor(
     }
 }
 
-class UpdaterDaemon(private val io: CoroutineDispatcher) {
-    suspend fun check(channel: UpdateChannel): CheckOutcome = withContext(io) {
-        callDaemon(onFailure = CheckOutcome::Failed) { updater -> updater.check(channel.aidl).toOutcome(channel) }
+class UpdaterDaemon(private val io: CoroutineDispatcher, private val finder: ServiceFinder) {
+    /**
+     * Reports each stage that updaterd reaches in the check to [onStage], on the caller's context, before the outcome
+     * returns.
+     */
+    suspend fun check(channel: UpdateChannel, onStage: (CheckStage) -> Unit): CheckOutcome = coroutineScope {
+        val stages = Channel<CheckStage>(Channel.UNLIMITED)
+        launch { for (stage in stages) onStage(stage) }
+        try {
+            val listener = CheckStageListener(stages::deliver)
+            when (val answer = askDaemon { updater -> updater.check(channel.aidl, listener) }) {
+                is DaemonAnswer.Answered -> answer.value.toOutcome(channel)
+                is DaemonAnswer.Failed -> CheckOutcome.Failed(answer.problem)
+            }
+        } finally {
+            stages.close()
+        }
     }
 
     /** IPayload.applied takes the report only for a payload updaterd serves, so the payload opens until it is ready. */
@@ -111,8 +128,11 @@ class UpdaterDaemon(private val io: CoroutineDispatcher) {
                     opened = event.payload
                     null
                 }
-                is PayloadEvent.Ready -> opened?.reportApplied()
-                    ?: AppliedReport.Refused(UpdateProblem.DaemonUnavailable("the payload was ready before it opened"))
+                is PayloadEvent.Ready -> opened?.reportApplied() ?: AppliedReport.Refused(
+                    UpdateProblem.DaemonUnavailable(DaemonUnreachable.ANSWER_UNKNOWN).also {
+                        Log.e(TAG, "updaterd reported the payload of $tag as ready before it opened")
+                    },
+                )
                 is PayloadEvent.Failed -> AppliedReport.Refused(event.problem)
                 is PayloadEvent.Progress, is PayloadEvent.Retrying -> null
             }
@@ -121,35 +141,30 @@ class UpdaterDaemon(private val io: CoroutineDispatcher) {
 
     fun openPayload(tag: ReleaseTag): Flow<PayloadEvent> = channelFlow {
         val reports = Channel<PayloadReport>(Channel.UNLIMITED)
-        fun deliver(report: PayloadReport) {
-            val delivery = reports.trySend(report)
-            check(delivery.isSuccess || delivery.isClosed) { "the unbounded buffer took the payload report" }
+        fun deliver(read: () -> PayloadEvent) {
+            val event = readAnswer(read) ?: PayloadEvent.Failed(UpdateProblem.DaemonUnavailable(DaemonUnreachable.ANSWER_UNKNOWN))
+            reports.deliver(PayloadReport.Event(event))
         }
-        fun deliver(event: PayloadEvent) = deliver(PayloadReport.Event(event))
         val listener = object : IPayloadListener.Stub() {
-            override fun onReady(location: PayloadLocation) = deliver(PayloadEvent.Ready(location.toSource()))
+            override fun onReady(location: PayloadLocation) = deliver { PayloadEvent.Ready(location.toSource()) }
 
             override fun onRetrying(problem: Problem, failedTries: Long) =
-                deliver(PayloadEvent.Retrying(problem.toProblem(), failedTries))
+                deliver { PayloadEvent.Retrying(problem.toProblem(), failedTries) }
 
             override fun onProgress(downloadedBytes: Long, totalDownloadBytes: Long) =
-                deliver(PayloadEvent.Progress(ByteCount(downloadedBytes), ByteCount(totalDownloadBytes)))
+                deliver { PayloadEvent.Progress(ByteCount(downloadedBytes), ByteCount(totalDownloadBytes)) }
 
-            override fun onFailed(problem: Problem) = deliver(PayloadEvent.Failed(problem.toProblem()))
+            override fun onFailed(problem: Problem) = deliver { PayloadEvent.Failed(problem.toProblem()) }
         }
-        val death = IBinder.DeathRecipient { deliver(PayloadReport.DaemonDied) }
+        val death = IBinder.DeathRecipient { reports.deliver(PayloadReport.DaemonDied) }
         val opened = CompletableDeferred<OpenedPayload>()
         try {
-            val opening = withContext(io) {
-                callDaemon(onFailure = PayloadOpening::Refused) { updater ->
-                    val payload = OpenedPayload.watched(updater.openPayload(tag.text, listener), io, death)
-                    opened.complete(payload)
-                    PayloadOpening.Opened(payload)
-                }
+            val opening = askDaemon { updater ->
+                OpenedPayload.watched(updater.openPayload(tag.text, listener), io, death).also(opened::complete)
             }
             when (opening) {
-                is PayloadOpening.Opened -> {
-                    send(PayloadEvent.Opened(opening.payload))
+                is DaemonAnswer.Answered -> {
+                    send(PayloadEvent.Opened(opening.value))
                     var ready = false
                     for (report in reports) {
                         when (report) {
@@ -161,12 +176,13 @@ class UpdaterDaemon(private val io: CoroutineDispatcher) {
                                 if (ready) {
                                     Log.w(TAG, "updaterd died after the payload was ready, update_engine reports how its run ends")
                                 } else {
-                                    send(PayloadEvent.Failed(UpdateProblem.DaemonUnavailable("updaterd died before the payload was ready")))
+                                    Log.e(TAG, "updaterd died before the payload of $tag was ready")
+                                    send(PayloadEvent.Failed(UpdateProblem.DaemonUnavailable(DaemonUnreachable.ENDED_DURING_CALL)))
                                 }
                         }
                     }
                 }
-                is PayloadOpening.Refused -> {
+                is DaemonAnswer.Failed -> {
                     send(PayloadEvent.Failed(opening.problem))
                     awaitCancellation()
                 }
@@ -177,37 +193,78 @@ class UpdaterDaemon(private val io: CoroutineDispatcher) {
         }
     }.buffer(Channel.UNLIMITED)
 
-    private inline fun <T> callDaemon(onFailure: (UpdateProblem) -> T, call: (IUpdater) -> T): T {
-        return try {
-            val updater = IUpdater.Stub.asInterface(ServiceManager.waitForService(SERVICE_NAME))
-                ?: return onFailure(UpdateProblem.DaemonUnavailable("$SERVICE_NAME is not registered"))
-            call(updater)
-        } catch (failure: RemoteException) {
-            onFailure(UpdateProblem.DaemonUnavailable(failure.message ?: "updaterd died"))
-        } catch (refusal: ServiceSpecificException) {
-            onFailure(UpdateProblem.DaemonUnavailable(refusal.message ?: "updaterd refused the call"))
-        } catch (refusal: IllegalArgumentException) {
-            onFailure(UpdateProblem.DaemonUnavailable(refusal.message ?: "updaterd refused the argument"))
-        } catch (refusal: SecurityException) {
-            onFailure(UpdateProblem.DaemonUnavailable(refusal.message ?: "updaterd refused this app"))
+    private suspend fun <R> askDaemon(call: (IUpdater) -> R): DaemonAnswer<R> =
+        when (val lookup = finder.findOnRequest(SERVICE_NAME)) {
+            is ServiceLookup.Registered ->
+                withContext(io) { callDaemon { call(IUpdater.Stub.asInterface(lookup.binder)) } }
+            is ServiceLookup.NotRegistered -> {
+                Log.e(TAG, "$SERVICE_NAME did not register in ${lookup.waited} after servicemanager was asked to start it")
+                DaemonAnswer.Failed(UpdateProblem.DaemonUnavailable(DaemonUnreachable.NOT_STARTED))
+            }
+            ServiceLookup.ThroughAccessor -> {
+                Log.e(TAG, "servicemanager hands out $SERVICE_NAME through an accessor, which this app does not use")
+                DaemonAnswer.Failed(UpdateProblem.DaemonUnavailable(DaemonUnreachable.ANSWER_UNKNOWN))
+            }
+            is ServiceLookup.FindRefused -> {
+                Log.e(TAG, "servicemanager does not let this app find $SERVICE_NAME", lookup.refusal)
+                DaemonAnswer.Failed(UpdateProblem.DaemonUnavailable(DaemonUnreachable.FIND_REFUSED))
+            }
+            is ServiceLookup.ManagerFailed -> {
+                Log.e(TAG, "servicemanager failed to look up $SERVICE_NAME", lookup.failure)
+                DaemonAnswer.Failed(UpdateProblem.DaemonUnavailable(DaemonUnreachable.CALL_FAILED))
+            }
         }
-    }
 
     private companion object {
         const val SERVICE_NAME = "custom.updater.IUpdater"
     }
 }
 
+/** What updaterd answered to a binder call, or the problem that kept the call from an answer. */
+private sealed interface DaemonAnswer<out R> {
+    data class Answered<out R>(val value: R) : DaemonAnswer<R>
+
+    data class Failed(val problem: UpdateProblem) : DaemonAnswer<Nothing>
+}
+
+/** Runs a binder call to updaterd and turns the failures that a binder call raises into the problem they report. */
+private inline fun <R> callDaemon(call: () -> R): DaemonAnswer<R> = try {
+    DaemonAnswer.Answered(call())
+} catch (failure: RemoteException) {
+    DaemonAnswer.Failed(failure.toDaemonProblem())
+} catch (refusal: RuntimeException) {
+    DaemonAnswer.Failed(refusal.toDaemonProblem() ?: throw refusal)
+}
+
+private fun RemoteException.toDaemonProblem(): UpdateProblem {
+    val reason = if (this is DeadObjectException) DaemonUnreachable.ENDED_DURING_CALL else DaemonUnreachable.CALL_FAILED
+    Log.e(TAG, "the binder call to updaterd failed", this)
+    return UpdateProblem.DaemonUnavailable(reason)
+}
+
+/** The problem of an exception that updaterd sent back, or null for an exception that no binder call raises. */
+private fun RuntimeException.toDaemonProblem(): UpdateProblem? {
+    val problem = when (this) {
+        is ServiceSpecificException -> errorCode.toByteOrNull()?.toDaemonFault()?.let(UpdateProblem::DaemonFailed)
+            ?: UpdateProblem.DaemonUnavailable(DaemonUnreachable.ANSWER_UNKNOWN)
+        is SecurityException, is IllegalArgumentException, is UnsupportedOperationException ->
+            UpdateProblem.DaemonUnavailable(DaemonUnreachable.CALL_REFUSED)
+        else -> null
+    }
+    problem?.let { Log.e(TAG, "updaterd refused the call", this) }
+    return problem
+}
+
+private fun <E> Channel<E>.deliver(element: E) {
+    val delivery = trySend(element)
+    if (delivery.isClosed) Log.i(TAG, "updaterd reported $element after the call ended")
+    check(delivery.isSuccess || delivery.isClosed) { "the unbounded buffer took the report" }
+}
+
 private sealed interface PayloadReport {
     data class Event(val event: PayloadEvent) : PayloadReport
 
     data object DaemonDied : PayloadReport
-}
-
-private sealed interface PayloadOpening {
-    data class Opened(val payload: OpenedPayload) : PayloadOpening
-
-    data class Refused(val problem: UpdateProblem) : PayloadOpening
 }
 
 private fun Int.toByteOrNull(): Byte? = takeIf { it in Byte.MIN_VALUE..Byte.MAX_VALUE }?.toByte()

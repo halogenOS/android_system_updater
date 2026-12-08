@@ -10,6 +10,7 @@ mod care_map;
 mod causes;
 mod channel;
 mod check;
+mod check_progress;
 mod download;
 mod download_retries;
 mod failure;
@@ -41,6 +42,7 @@ pub use channel::{Channel, UnknownChannel};
 pub use check::{
     CheckOutcome, JudgedRelease, OpenRefusal, ReadFailure, check, read_offered_release,
 };
+pub use check_progress::CheckProgress;
 pub use download::DownloadProgress;
 pub use failure::{PieceFailure, SessionFailure};
 pub use feed::{FeedBound, FeedFailure, PublishedRelease, ReleaseFeed};

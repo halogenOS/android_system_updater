@@ -4,6 +4,7 @@
 package custom.updater;
 
 import custom.updater.HostFailure;
+import custom.updater.RateLimit;
 import custom.updater.RetryLater;
 
 /** What a host returned for a request that did not receive the requested bytes. */
@@ -14,4 +15,6 @@ union HostAnswer {
     HostFailure failure;
     /** An HTTP status other than the one expected, with the wait sent by the host. */
     RetryLater retryLater;
+    /** The host refused the request over its rate limit. */
+    RateLimit rateLimited;
 }

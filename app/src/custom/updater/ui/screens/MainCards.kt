@@ -12,6 +12,7 @@ import custom.updater.install.InstallStep
 import custom.updater.schedule.NightSpan
 import custom.updater.text.formatAmount
 import custom.updater.text.formatBytes
+import custom.updater.text.formatCheckStage
 import custom.updater.text.formatDate
 import custom.updater.text.formatMoment
 import custom.updater.text.formatNetworkPause
@@ -169,14 +170,16 @@ fun UpToDateCard(screen: MainScreen.UpToDate, model: UpdaterViewModel) {
         StateHeading(
             stringResource(
                 when {
-                    screen.checked -> R.string.state_up_to_date
                     screen.checking -> R.string.state_checking
+                    screen.checked -> R.string.state_up_to_date
                     else -> R.string.state_not_checked
                 },
             ),
         )
         VersionText(screen.facts.running.name)
-        if (screen.checked && screen.newestNotOffered != null) {
+        if (screen.stage != null) {
+            VesselLine(AnnotatedString(context.formatCheckStage(screen.stage)), UpdaterIcon.SIGNAL)
+        } else if (screen.checked && screen.newestNotOffered != null) {
             VesselLine(AnnotatedString(context.waitingLine(screen.facts.channel)), UpdaterIcon.CLOCK)
         }
     }

@@ -17,7 +17,9 @@ use std::fs::File;
 use std::io;
 use std::sync::Arc;
 
-use futures::future::{BoxFuture, join_all};
+use futures::StreamExt;
+use futures::future::BoxFuture;
+use futures::stream::FuturesUnordered;
 use release::{PartitionName, Release, payload_images};
 use update_core::{FetchFailure, Piece, PieceSink, PieceSource, RetryReport, run_blocking};
 
@@ -35,6 +37,15 @@ pub trait PartitionOpener: Send + Sync {
     fn open(&self, partition: &PartitionName) -> io::Result<File>;
 }
 
+/// How far an index of the running slot is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IndexProgress {
+    /// The partitions read and hashed so far.
+    pub indexed: usize,
+    /// The partitions to read and hash.
+    pub total: usize,
+}
+
 /// The pieces of a release that the running slot holds, found by reading and hashing them once,
 /// with the partitions that hold them open for the session.
 #[derive(Debug, Default)]
@@ -49,34 +60,62 @@ impl RunningSlot {
     /// partition starts with its bytes; an unfree file of a built image is held when the
     /// filesystem of the partition has a regular file at its path with the bytes that the image
     /// installs. Anything else, a partition that cannot be opened or read included, is not held
-    /// and logged once per partition: the index never fails.
-    pub async fn index(release: &Release, opener: Arc<dyn PartitionOpener>) -> Self {
+    /// and logged once per partition: the index never fails. It reports to `report` how many
+    /// partitions it has read, before the first and after each, when the index is watched. Where
+    /// two partitions hold the same piece, the one listed first by the release holds it.
+    pub async fn index(
+        release: &Release,
+        opener: Arc<dyn PartitionOpener>,
+        report: Option<&(dyn Fn(IndexProgress) + Sync)>,
+    ) -> Self {
         let parts = release.parts();
-        let indexed = join_all(
-            payload_images(&parts.images, &parts.package.partitions).map(|(partition, image)| {
-                let (partition, image, opener) =
-                    (partition.clone(), image.clone(), Arc::clone(&opener));
-                run_blocking(move || index_partition(&*opener, partition, &image))
-            }),
-        )
-        .await;
-        indexed.into_iter().flatten().fold(
-            Self::default(),
-            |mut slot,
-             IndexedPartition {
-                 partition,
-                 file,
-                 held,
-             }| {
-                if !held.is_empty() {
-                    for (piece, place) in held {
-                        let _first_place_kept = slot.held.entry(piece).or_insert(place);
+        let mut indexing: FuturesUnordered<_> =
+            payload_images(&parts.images, &parts.package.partitions)
+                .enumerate()
+                .map(|(listed_at, (partition, image))| {
+                    let (partition, image, opener) =
+                        (partition.clone(), image.clone(), Arc::clone(&opener));
+                    async move {
+                        let indexed =
+                            run_blocking(move || index_partition(&*opener, partition, &image))
+                                .await;
+                        (listed_at, indexed)
                     }
-                    let _one_entry_per_partition = slot.partitions.insert(partition, file);
-                }
-                slot
-            },
-        )
+                })
+                .collect();
+        let total = indexing.len();
+        let report_indexed = |indexed| {
+            if let Some(report) = report {
+                report(IndexProgress { indexed, total });
+            }
+        };
+        report_indexed(0);
+        let mut finished = Vec::with_capacity(total);
+        while let Some(indexed) = indexing.next().await {
+            finished.push(indexed);
+            report_indexed(finished.len());
+        }
+        finished.sort_unstable_by_key(|(listed_at, _)| *listed_at);
+        finished
+            .into_iter()
+            .filter_map(|(_, indexed)| indexed)
+            .fold(
+                Self::default(),
+                |mut slot,
+                 IndexedPartition {
+                     partition,
+                     file,
+                     held,
+                 }| {
+                    if !held.is_empty() {
+                        for (piece, place) in held {
+                            let _first_place_kept = slot.held.entry(piece).or_insert(place);
+                        }
+                        let _one_entry_per_partition = slot.partitions.insert(partition, file);
+                    }
+                    slot
+                },
+            )
     }
 
     /// Whether the running slot holds `piece`.

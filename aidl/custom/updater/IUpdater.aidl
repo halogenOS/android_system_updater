@@ -5,16 +5,18 @@ package custom.updater;
 
 import custom.updater.Channel;
 import custom.updater.CheckResult;
+import custom.updater.ICheckListener;
 import custom.updater.IPayload;
 import custom.updater.IPayloadListener;
 
 /** Finds releases for this phone and sends the payloads of these releases to `update_engine`. */
 interface IUpdater {
     /**
-     * The newest release in `channel` for this device and the newest release offered to this phone. Fails with
-     * `ILLEGAL_ARGUMENT` for a channel unknown to this updaterd.
+     * The newest release in `channel` for this device and the newest release offered to this phone. updaterd reports
+     * each stage that the check reaches to `listener` while the check runs; a report can arrive after the result.
+     * Fails with `ILLEGAL_ARGUMENT` for a channel unknown to this updaterd.
      */
-    CheckResult check(Channel channel);
+    CheckResult check(Channel channel, ICheckListener listener);
     /**
      * Opens the payload of the release `tag` and reports on it to `listener`. One payload is open at a time:
      * opening another closes this one. updaterd leaves the payload open until the caller closes it or reports it

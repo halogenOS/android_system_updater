@@ -23,6 +23,7 @@ rust_library {
     edition: "2024",
     rustlibs: [
         "libbyte_file",
+        "libhttp",
         "liblog_rust",
         "libpayload_server",
         "librelease",

@@ -14,9 +14,11 @@ import custom.updater.InvalidRelease
 import custom.updater.LocalFault
 import custom.updater.PayloadLocation
 import custom.updater.Problem
+import custom.updater.RateLimit
 import custom.updater.Reading
 import custom.updater.engine.PayloadSource
 import custom.updater.problem.DaemonFault
+import custom.updater.problem.DaemonUnreachable
 import custom.updater.problem.HostAnswer
 import custom.updater.problem.HostFailure
 import custom.updater.problem.HostReport
@@ -30,6 +32,7 @@ import custom.updater.release.ReleaseReading
 import custom.updater.release.ReleaseTag
 import custom.updater.release.UpdateChannel
 import custom.updater.release.Verdict
+import java.time.DateTimeException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
@@ -43,10 +46,29 @@ internal val UpdateChannel.aidl: Byte
         UpdateChannel.RELEASE -> Channel.RELEASE
     }
 
-internal fun CheckResult.toOutcome(channel: UpdateChannel): CheckOutcome = when (tag) {
-    CheckResult.Tag.releases -> CheckOutcome.Found(releases.toReport(channel))
-    CheckResult.Tag.problem -> CheckOutcome.Failed(problem.toProblem())
-    else -> CheckOutcome.Failed(UpdateProblem.DaemonUnavailable("unknown check result $tag"))
+internal fun CheckResult.toOutcome(channel: UpdateChannel): CheckOutcome = readAnswer {
+    when (tag) {
+        CheckResult.Tag.releases -> CheckOutcome.Found(releases.toReport(channel))
+        CheckResult.Tag.problem -> CheckOutcome.Failed(problem.toProblem())
+        else -> CheckOutcome.Failed(answerUnknown("the check result $tag"))
+    }
+} ?: CheckOutcome.Failed(UpdateProblem.DaemonUnavailable(DaemonUnreachable.ANSWER_UNKNOWN))
+
+/**
+ * What [read] reads of an answer of updaterd, or null, logged, when a field of the answer lies outside what its type
+ * in this app allows, as a negative byte count or a time beyond the range of Instant.
+ */
+internal inline fun <T : Any> readAnswer(read: () -> T): T? = try {
+    read()
+} catch (outside: IllegalArgumentException) {
+    logOutsideField(outside)
+} catch (outside: DateTimeException) {
+    logOutsideField(outside)
+}
+
+internal fun logOutsideField(outside: RuntimeException): Nothing? {
+    Log.e(TAG, "updaterd sent a field outside what its type allows", outside)
+    return null
 }
 
 private fun ChannelReleases.toReport(channel: UpdateChannel): ChannelReport {
@@ -68,7 +90,7 @@ private fun ChannelRelease.toPublishedRelease(): PublishedRelease? = parseTag(ta
     )
 }
 
-private fun parseTag(text: String): ReleaseTag? =
+internal fun parseTag(text: String): ReleaseTag? =
     ReleaseTag.parse(text).also { if (it == null) Log.w(TAG, "updaterd sent the tag $text that names no build kind") }
 
 private fun Reading.toReading(): ReleaseReading = when (tag) {
@@ -124,6 +146,8 @@ internal fun Byte.toDaemonFault(): DaemonFault? = when (this) {
     LocalFault.SERVING_FAILS -> DaemonFault.SERVING_FAILS
     LocalFault.TLS_SETUP_FAILS -> DaemonFault.TLS_SETUP_FAILS
     LocalFault.LOCAL_COPY_UNREADABLE -> DaemonFault.LOCAL_COPY_UNREADABLE
+    LocalFault.UPDATE_KEYS_UNREADABLE -> DaemonFault.UPDATE_KEYS_UNREADABLE
+    LocalFault.TRUSTED_CERTIFICATES_UNREADABLE -> DaemonFault.TRUSTED_CERTIFICATES_UNREADABLE
     else -> null
 }
 
@@ -144,9 +168,16 @@ private fun HostProblem.toReport(): HostReport = HostReport(
         custom.updater.HostAnswer.Tag.failure -> HostAnswer.Failure(answer.failure.toHostFailure())
         custom.updater.HostAnswer.Tag.retryLater ->
             HostAnswer.RetryLater(answer.retryLater.status, answer.retryLater.retryAfterSeconds)
+        custom.updater.HostAnswer.Tag.rateLimited -> answer.rateLimited.toAnswer()
         else -> HostAnswer.Failure(null)
     },
 )
+
+private fun RateLimit.toAnswer(): HostAnswer = when (tag) {
+    RateLimit.Tag.status -> HostAnswer.RateLimited(status, retryAfterSeconds = null)
+    RateLimit.Tag.retryLater -> HostAnswer.RateLimited(retryLater.status, retryLater.retryAfterSeconds)
+    else -> HostAnswer.Failure(null)
+}
 
 internal fun Problem.toProblem(): UpdateProblem = when (tag) {
     Problem.Tag.unreachable -> UpdateProblem.HostUnreachable(unreachable.toReport())
@@ -158,7 +189,12 @@ internal fun Problem.toProblem(): UpdateProblem = when (tag) {
     Problem.Tag.notPublished -> UpdateProblem.ReleaseNotPublished(notPublished.orEmpty())
     Problem.Tag.notOffered -> UpdateProblem.ReleaseNotOffered
     Problem.Tag.localFault -> UpdateProblem.DaemonFailed(localFault.toDaemonFault())
-    else -> UpdateProblem.DaemonUnavailable("unknown problem $tag")
+    else -> answerUnknown("the problem $tag")
+}
+
+private fun answerUnknown(answer: String): UpdateProblem.DaemonUnavailable {
+    Log.e(TAG, "updaterd sent $answer that this build does not know")
+    return UpdateProblem.DaemonUnavailable(DaemonUnreachable.ANSWER_UNKNOWN)
 }
 
 private fun ByteArray.toHex(): String = joinToString(separator = "") { "%02x".format(it) }

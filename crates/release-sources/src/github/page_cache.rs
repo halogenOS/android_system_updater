@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use byte_file::PartialFile;
@@ -31,12 +32,12 @@ impl PageCache {
         }
     }
 
-    pub(crate) fn read_stored_page(&self, number: usize) -> Option<StoredPage> {
+    pub(crate) fn read_stored_page(&self, number: NonZeroUsize) -> Option<StoredPage> {
         let path = self.folder.with(|folder| build_page_path(folder, number));
         serde_json::from_slice(&fs::read(path).ok()?).ok()
     }
 
-    pub(crate) fn store_page(&self, number: usize, page: &StoredPage) -> io::Result<()> {
+    pub(crate) fn store_page(&self, number: NonZeroUsize, page: &StoredPage) -> io::Result<()> {
         self.folder.with(|folder| {
             fs::create_dir_all(folder.as_path())?;
             let mut file = PartialFile::create(&build_page_path(folder, number))?;
@@ -47,6 +48,6 @@ impl PageCache {
     }
 }
 
-fn build_page_path(folder: &Path, number: usize) -> PathBuf {
+fn build_page_path(folder: &Path, number: NonZeroUsize) -> PathBuf {
     folder.join(format!("page-{number}.json"))
 }

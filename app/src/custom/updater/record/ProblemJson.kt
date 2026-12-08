@@ -5,6 +5,7 @@ package custom.updater.record
 
 import custom.updater.engine.EngineErrorCode
 import custom.updater.problem.DaemonFault
+import custom.updater.problem.DaemonUnreachable
 import custom.updater.problem.HostAnswer
 import custom.updater.problem.HostFailure
 import custom.updater.problem.HostReport
@@ -43,12 +44,14 @@ private enum class ProblemKind(val stored: String) {
     ENGINE_FAILED("ENGINE_FAILED"),
     ENGINE_REFUSED("ENGINE_REFUSED"),
     ENGINE_STOPPED("ENGINE_STOPPED"),
+    APP_FAILED("APP_FAILED"),
 }
 
 private enum class AnswerKind(val stored: String) {
     STATUS("STATUS"),
     FAILURE("FAILURE"),
     RETRY_LATER("RETRY_LATER"),
+    RATE_LIMITED("RATE_LIMITED"),
 }
 
 private val HostFailure.stored: String
@@ -82,6 +85,19 @@ private val DaemonFault.stored: String
         DaemonFault.SERVING_FAILS -> "SERVING_FAILS"
         DaemonFault.TLS_SETUP_FAILS -> "TLS_SETUP_FAILS"
         DaemonFault.LOCAL_COPY_UNREADABLE -> "LOCAL_COPY_UNREADABLE"
+        DaemonFault.UPDATE_KEYS_UNREADABLE -> "UPDATE_KEYS_UNREADABLE"
+        DaemonFault.TRUSTED_CERTIFICATES_UNREADABLE -> "TRUSTED_CERTIFICATES_UNREADABLE"
+    }
+
+private val DaemonUnreachable.stored: String
+    get() = when (this) {
+        DaemonUnreachable.NOT_STARTED -> "NOT_STARTED"
+        DaemonUnreachable.FIND_REFUSED -> "FIND_REFUSED"
+        DaemonUnreachable.ENDED_DURING_CALL -> "ENDED_DURING_CALL"
+        DaemonUnreachable.CALL_FAILED -> "CALL_FAILED"
+        DaemonUnreachable.CALL_REFUSED -> "CALL_REFUSED"
+        DaemonUnreachable.ANSWER_UNKNOWN -> "ANSWER_UNKNOWN"
+        DaemonUnreachable.PAYLOAD_NOT_OPEN -> "PAYLOAD_NOT_OPEN"
     }
 
 internal fun encodeProblem(problem: UpdateProblem): JSONObject = JSONObject().apply {
@@ -96,10 +112,11 @@ internal fun encodeProblem(problem: UpdateProblem): JSONObject = JSONObject().ap
         is UpdateProblem.ReleaseNotPublished -> kind(ProblemKind.RELEASE_NOT_PUBLISHED).put(ProblemKey.TAG, problem.tag)
         UpdateProblem.ReleaseNotOffered -> kind(ProblemKind.RELEASE_NOT_OFFERED)
         is UpdateProblem.DaemonFailed -> kind(ProblemKind.DAEMON_FAILED).putOpt(ProblemKey.FAULT, problem.fault?.stored)
-        is UpdateProblem.DaemonUnavailable -> kind(ProblemKind.DAEMON_UNAVAILABLE).put(ProblemKey.CAUSE, problem.cause)
+        is UpdateProblem.DaemonUnavailable -> kind(ProblemKind.DAEMON_UNAVAILABLE).putOpt(ProblemKey.REASON, problem.reason?.stored)
         is UpdateProblem.EngineFailed -> kind(ProblemKind.ENGINE_FAILED).put(ProblemKey.CODE, problem.code.value)
         is UpdateProblem.EngineRefused -> kind(ProblemKind.ENGINE_REFUSED).put(ProblemKey.CAUSE, problem.cause)
         UpdateProblem.EngineStopped -> kind(ProblemKind.ENGINE_STOPPED)
+        UpdateProblem.AppFailed -> kind(ProblemKind.APP_FAILED)
     }
 }
 
@@ -116,6 +133,10 @@ private fun JSONObject.putReport(report: HostReport): JSONObject = apply {
                     put(ProblemKey.KIND, AnswerKind.RETRY_LATER.stored)
                         .put(ProblemKey.STATUS, answer.status)
                         .put(ProblemKey.RETRY_AFTER, answer.retryAfterSeconds)
+                is HostAnswer.RateLimited ->
+                    put(ProblemKey.KIND, AnswerKind.RATE_LIMITED.stored)
+                        .put(ProblemKey.STATUS, answer.status)
+                        .putOpt(ProblemKey.RETRY_AFTER, answer.retryAfterSeconds)
             }
         },
     )
@@ -136,11 +157,13 @@ internal fun decodeProblem(json: JSONObject): UpdateProblem? =
         ProblemKind.RELEASE_NOT_OFFERED -> UpdateProblem.ReleaseNotOffered
         ProblemKind.DAEMON_FAILED ->
             UpdateProblem.DaemonFailed(json.readStored(ProblemKey.FAULT, DaemonFault.entries) { it.stored })
-        ProblemKind.DAEMON_UNAVAILABLE -> json.readString(ProblemKey.CAUSE)?.let(UpdateProblem::DaemonUnavailable)
+        ProblemKind.DAEMON_UNAVAILABLE ->
+            UpdateProblem.DaemonUnavailable(json.readStored(ProblemKey.REASON, DaemonUnreachable.entries) { it.stored })
         ProblemKind.ENGINE_FAILED ->
             json.readLong(ProblemKey.CODE)?.let { UpdateProblem.EngineFailed(EngineErrorCode(it.toInt())) }
         ProblemKind.ENGINE_REFUSED -> json.readString(ProblemKey.CAUSE)?.let(UpdateProblem::EngineRefused)
         ProblemKind.ENGINE_STOPPED -> UpdateProblem.EngineStopped
+        ProblemKind.APP_FAILED -> UpdateProblem.AppFailed
         null -> null
     }
 
@@ -154,6 +177,7 @@ private fun JSONObject.readReport(): HostReport? {
         AnswerKind.RETRY_LATER -> answer.readLong(ProblemKey.RETRY_AFTER)?.let { retryAfter ->
             status?.let { HostAnswer.RetryLater(it, retryAfter) }
         }
+        AnswerKind.RATE_LIMITED -> status?.let { HostAnswer.RateLimited(it, answer.readLong(ProblemKey.RETRY_AFTER)) }
         null -> null
     }
     return read?.let { HostReport(address, it) }

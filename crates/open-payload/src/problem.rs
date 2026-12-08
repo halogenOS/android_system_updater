@@ -3,6 +3,7 @@
 
 use std::time::{Duration, SystemTime};
 
+use http::StatusCode;
 use release::ReleaseTag;
 use release_sources::{
     Difference, HostDifference, HostDifferenceKind, HostProblem, RedactedAddress,
@@ -68,6 +69,13 @@ pub enum HostAnswer {
         status: u16,
         /// The wait sent by the host.
         wait: Duration,
+    },
+    /// The host refused the request over its rate limit.
+    RateLimited {
+        /// The HTTP status of the answer.
+        status: u16,
+        /// The wait before the next request sent by the host, none when it sent none.
+        wait: Option<Duration>,
     },
     /// The host sent fewer bytes than the file contains.
     EndedEarly,
@@ -150,16 +158,20 @@ pub fn convert_to_signed_count(count: u64) -> Result<i64, InvalidRelease> {
 pub enum LocalFault {
     /// The running build does not set a repository for published releases.
     NoReleaseRepository,
-    /// The properties or the update keys of the running build cannot be read.
+    /// The build properties of the running build cannot be read.
     RunningBuildUnreadable,
     /// The storage of updaterd cannot be read or written.
     StorageFails,
     /// The payload cannot be sent to `update_engine`.
     ServingFails,
-    /// The certificate authorities of the platform cannot be read, or TLS cannot be set up.
+    /// The TLS library cannot be set up.
     TlsSetupFails,
     /// A copy of a release file on this phone, as in the running slot, cannot be read.
     LocalCopyUnreadable,
+    /// The keys with which the running build checks the signature of an update cannot be read.
+    UpdateKeysUnreadable,
+    /// The certificate authorities trusted by the platform cannot be read.
+    TrustedCertificatesUnreadable,
 }
 
 impl Problem {
@@ -270,6 +282,10 @@ impl Problem {
 
 fn convert_to_host_answer(failure: &TransferFailure, now: SystemTime) -> HostAnswer {
     match (failure.status(), failure.wait_asked(now)) {
+        (Some(status), wait) if is_rate_limited(failure, status) => HostAnswer::RateLimited {
+            status: status.as_u16(),
+            wait,
+        },
         (Some(status), Some(wait)) => HostAnswer::RetryLater {
             status: status.as_u16(),
             wait,
@@ -282,6 +298,15 @@ fn convert_to_host_answer(failure: &TransferFailure, now: SystemTime) -> HostAns
             | TransferFailure::Status(_) => HostAnswer::ClientRefused,
         },
     }
+}
+
+/// Whether `failure`, a refusal with `status`, is over a rate limit of the host. transfer-retry
+/// keeps that fact inside [`TransferFailure`] and counts it as temporary: it counts 429 as over a
+/// rate limit, and 403 only when the host sent a time to try again or the GitHub REST API sent it.
+/// 403 is not temporary otherwise, so a temporary 403 is a refusal over a rate limit.
+fn is_rate_limited(failure: &TransferFailure, status: StatusCode) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS
+        || (status == StatusCode::FORBIDDEN && failure.is_temporary())
 }
 
 #[cfg(test)]
