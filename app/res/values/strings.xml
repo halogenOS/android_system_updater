@@ -202,6 +202,8 @@
     <string name="check_stage_reading_release">Reading release <xliff:g id="tag" example="20261118.1447.7-tb">%1$s</xliff:g>…</string>
     <string name="check_stage_indexing_running_slot">Checking installed partitions (<xliff:g id="done" example="3">%1$d</xliff:g>/<xliff:g id="total" example="12">%2$d</xliff:g>)…</string>
 
+    <string name="running_build_version_dated"><xliff:g id="version" example="17.0">%1$s</xliff:g> · <xliff:g id="build_date" example="20261209">%2$s</xliff:g></string>
+
     <string name="channel_install_progress">Install progress</string>
     <string name="channel_update_status">Update status</string>
     <string name="notification_installing">Installing update</string>

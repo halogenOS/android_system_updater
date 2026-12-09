@@ -8,7 +8,9 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemProperties
 import android.util.AtomicFile
+import custom.updater.R
 import custom.updater.binder.ServiceFinder
 import custom.updater.check.UpdateChecker
 import custom.updater.daemon.UpdaterDaemon
@@ -32,12 +34,15 @@ import custom.updater.schedule.UpdateJobs
 import custom.updater.service.UpdaterService
 import java.io.File
 import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class Updater(context: Context, val scope: CoroutineScope) {
-    val system = SystemBuild(displayName = Build.DISPLAY, builtAt = Instant.ofEpochMilli(Build.TIME))
+    val system = readSystemBuild(context)
     val records = RecordStore(
         file = AtomicFile(File(context.createDeviceProtectedStorageContext().filesDir, RECORD_FILE_NAME)),
         io = Dispatchers.IO,
@@ -116,5 +121,20 @@ class Updater(context: Context, val scope: CoroutineScope) {
 
     private companion object {
         const val RECORD_FILE_NAME = "updater_state.json"
+        const val DISPLAY_VERSION_PROPERTY = "ro.custom.display.version"
+        val BUILD_DATE_FORMAT: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("yyyyMMdd", Locale.ROOT).withZone(ZoneOffset.UTC)
+
+        fun readSystemBuild(context: Context): SystemBuild {
+            val builtAt = Instant.ofEpochMilli(Build.TIME)
+            val customVersion = SystemProperties.get(DISPLAY_VERSION_PROPERTY, "").takeIf { it.isNotEmpty() }
+            val displayName = when {
+                customVersion != null && Build.TIME > 0L ->
+                    context.getString(R.string.running_build_version_dated, customVersion, BUILD_DATE_FORMAT.format(builtAt))
+                customVersion != null -> customVersion
+                else -> Build.DISPLAY
+            }
+            return SystemBuild(displayName = displayName, builtAt = builtAt)
+        }
     }
 }
