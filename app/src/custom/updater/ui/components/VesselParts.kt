@@ -32,14 +32,15 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import custom.updater.release.BuildKind
@@ -51,7 +52,6 @@ import custom.updater.ui.theme.UpdaterType
 
 val VesselHeadPadding = 24.dp
 
-private const val VERSION_WIDTH_SHARE = 0.097f
 private val VersionMaxSize = 32.sp
 private const val VERSION_LINE_HEIGHT = 1.2f
 private const val VERSION_SEPARATORS = ".-"
@@ -135,8 +135,9 @@ fun StateHeading(text: String, small: Boolean = false) {
 @Composable
 fun VersionText(name: String) {
     val tone = LocalVesselTone.current
+    val versionStyle = UpdaterType.version
     val separator = UpdaterType.versionSeparator
-    val annotated = remember(name, tone.muted) {
+    val annotated = remember(name, tone.muted, separator) {
         buildAnnotatedString {
             name.forEach { character ->
                 if (character in VERSION_SEPARATORS) {
@@ -149,12 +150,38 @@ fun VersionText(name: String) {
             }
         }
     }
+    val measurer = rememberTextMeasurer()
     BoxWithConstraints(Modifier.padding(top = 6.dp)) {
-        val cardWidth = maxWidth + VesselHeadPadding * 2
-        val size = with(LocalDensity.current) { minOf(VersionMaxSize.toPx(), (cardWidth * VERSION_WIDTH_SHARE).toPx()).toSp() }
+        val availablePx = if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE
+        val size = remember(annotated, versionStyle, availablePx, measurer) {
+            if (availablePx <= 0 || availablePx == Int.MAX_VALUE) {
+                VersionMaxSize
+            } else {
+                val fitsAt: (Float) -> Boolean = { candidateSp ->
+                    measurer.measure(
+                        annotated,
+                        style = versionStyle.copy(fontSize = candidateSp.sp),
+                        maxLines = 1,
+                        softWrap = false,
+                        constraints = Constraints(),
+                    ).size.width <= availablePx
+                }
+                if (fitsAt(VersionMaxSize.value)) {
+                    VersionMaxSize
+                } else {
+                    var low = 1f
+                    var high = VersionMaxSize.value
+                    repeat(10) {
+                        val mid = (low + high) / 2f
+                        if (fitsAt(mid)) low = mid else high = mid
+                    }
+                    low.sp
+                }
+            }
+        }
         Text(
             annotated,
-            style = UpdaterType.version.copy(fontSize = size, lineHeight = size * VERSION_LINE_HEIGHT),
+            style = versionStyle.copy(fontSize = size, lineHeight = size * VERSION_LINE_HEIGHT),
             color = tone.text,
             maxLines = 1,
             softWrap = false,
