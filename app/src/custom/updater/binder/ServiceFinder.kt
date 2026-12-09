@@ -52,15 +52,18 @@ class ServiceFinder(private val io: CoroutineDispatcher) {
      * lookup waits for its registration as long as getService does and asks for the service again each second, so a
      * lazy service that ended while servicemanager asked init to start it is started again.
      */
-    suspend fun findOnRequest(name: String): ServiceLookup = watching(name, refused = { it }) { registered ->
-        withTimeoutOrNull(REGISTRATION_WAIT) {
-            var found: ServiceLookup.OfWait? = null
-            while (found == null) {
-                found = request(name, IServiceManager::getService2)
-                    ?: withTimeoutOrNull(REQUEST_INTERVAL) { registered.await() }?.let(ServiceLookup::Registered)
-            }
-            found
-        } ?: ServiceLookup.NotRegistered(REGISTRATION_WAIT)
+    suspend fun findOnRequest(name: String): ServiceLookup = catchingManagerErrors(refused = { it }) {
+        request(name, IServiceManager::checkService2)?.let { return@catchingManagerErrors it }
+        watching(name, refused = { it }) { registered ->
+            withTimeoutOrNull(REGISTRATION_WAIT) {
+                var found: ServiceLookup.OfWait? = null
+                while (found == null) {
+                    found = request(name, IServiceManager::getService2)
+                        ?: withTimeoutOrNull(REQUEST_INTERVAL) { registered.await() }?.let(ServiceLookup::Registered)
+                }
+                found
+            } ?: ServiceLookup.NotRegistered(REGISTRATION_WAIT)
+        }
     }
 
     /**
@@ -87,18 +90,25 @@ class ServiceFinder(private val io: CoroutineDispatcher) {
                 if (!registered.complete(binder)) Log.i(TAG, "$registeredName registered again during its lookup")
             }
         }
-        return try {
+        return catchingManagerErrors(refused) {
             withContext(io) { manager.registerForNotifications(name, callback) }
             try {
                 lookUp(registered)
             } finally {
                 withContext(NonCancellable + io) { unregister(name, callback) }
             }
-        } catch (refusal: SecurityException) {
-            refused(ServiceLookup.FindRefused(refusal))
-        } catch (failure: RemoteException) {
-            refused(ServiceLookup.ManagerFailed(failure))
         }
+    }
+
+    private suspend inline fun <T : ServiceLookup> catchingManagerErrors(
+        refused: (ServiceLookup.Refusal) -> T,
+        call: () -> T,
+    ): T = try {
+        call()
+    } catch (refusal: SecurityException) {
+        refused(ServiceLookup.FindRefused(refusal))
+    } catch (failure: RemoteException) {
+        refused(ServiceLookup.ManagerFailed(failure))
     }
 
     /** What servicemanager hands out for [name] through [ask], or null while the service is not registered. */

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::io;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
@@ -50,6 +51,33 @@ pub trait PieceSource<P, D>: Send + Sync {
     /// the download of the session. A source that reads pieces on the phone answers `false`.
     fn fetches_over_network(&self) -> bool {
         true
+    }
+}
+
+impl<P, D, T: PieceSource<P, D> + ?Sized> PieceSource<P, D> for Arc<T> {
+    fn holds(&self, piece: &Piece) -> bool {
+        (**self).holds(piece)
+    }
+
+    fn fetch<'a>(
+        &'a self,
+        piece: &'a Piece,
+        into: PieceSink,
+        retries: &'a dyn RetryReport<P>,
+    ) -> BoxFuture<'a, Result<(), FetchFailure<P, D>>> {
+        (**self).fetch(piece, into, retries)
+    }
+
+    fn compute_scratch_needed(&self, pieces: &[Piece]) -> u64 {
+        (**self).compute_scratch_needed(pieces)
+    }
+
+    fn delete_files_of_passed_piece(&self, piece: &Piece) -> io::Result<()> {
+        (**self).delete_files_of_passed_piece(piece)
+    }
+
+    fn fetches_over_network(&self) -> bool {
+        (**self).fetches_over_network()
     }
 }
 

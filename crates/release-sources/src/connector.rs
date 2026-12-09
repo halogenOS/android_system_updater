@@ -112,6 +112,9 @@ impl Service<Uri> for TlsConnector {
                 let tcp = TcpStream::connect((name.as_str(), port))
                     .await
                     .map_err(ConnectFailure::Tcp)?;
+                if let Err(error) = tcp.set_nodelay(true) {
+                    log::warn!("TCP_NODELAY could not be set for {name}: {error}");
+                }
                 connect_tls(config, &name, tcp)
                     .await
                     .map_err(ConnectFailure::Tls)

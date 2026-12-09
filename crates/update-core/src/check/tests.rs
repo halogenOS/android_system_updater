@@ -359,7 +359,7 @@ fn the_release_of_the_running_build_is_found_in_another_channel() {
 }
 
 #[test]
-fn the_search_for_the_running_release_stops_at_the_first_release_built_after_it() {
+fn the_search_for_the_running_release_binary_searches_within_judged_bounds() {
     let manifests = build_manifests();
     let feed = build_feed(vec![
         (
@@ -381,7 +381,29 @@ fn the_search_for_the_running_release_stops_at_the_first_release_built_after_it(
     ]);
     let outcome = block_on(check(&feed, Channel::Test, &build_running_build(), &feed)).unwrap();
     assert_eq!(outcome.running, None);
-    assert_eq!(read_tags_read(&feed), [12, 9, 10]);
+    assert_eq!(read_tags_read(&feed), [12, 10, 9]);
+}
+
+#[test]
+fn a_running_build_newer_than_every_published_release_reads_only_the_newest_manifest() {
+    let older = build_older_manifest();
+    let feed = build_feed(vec![
+        (
+            build_published_release(8, BuildKind::Release, DEVICE),
+            Manifest::Text(older.clone()),
+        ),
+        (
+            build_published_release(9, BuildKind::Test, DEVICE),
+            Manifest::Text(older.clone()),
+        ),
+        (
+            build_published_release(10, BuildKind::Test, DEVICE),
+            Manifest::Text(older),
+        ),
+    ]);
+    let outcome = block_on(check(&feed, Channel::Test, &build_running_build(), &feed)).unwrap();
+    assert_eq!(outcome.running, None);
+    assert_eq!(read_tags_read(&feed), [10]);
 }
 
 #[test]

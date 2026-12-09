@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use release::{Release, ReleaseFile, ReleaseTag, RepositoryName, title_device};
 use serde::Deserialize;
 use sha256::Sha256Digest;
 use transfer_retry::TransferFailure;
-use update_core::{FeedBound, FeedFailure, PublishedRelease, ReleaseFeed};
+use update_core::{FeedBound, FeedFailure, PublishedRelease, ReleaseFeed, run_blocking};
 use url::Url;
 
 use crate::address::{AddressError, FolderAddress};
@@ -67,8 +68,8 @@ pub struct GithubReleases {
     host: Arc<dyn Host>,
     releases: Url,
     downloads: FolderAddress,
-    pages: Option<PageCache>,
-    walking: tokio::sync::Mutex<()>,
+    pages: Option<Arc<PageCache>>,
+    walking: tokio::sync::Mutex<BTreeMap<NonZeroUsize, ParsedPage>>,
 }
 
 #[derive(Deserialize)]
@@ -110,8 +111,8 @@ impl GithubReleases {
                 .build_address_under(repository.clone().chain(["releases"])),
             downloads: FolderAddress::parse(GITHUB)?
                 .build_folder_address(repository.chain(["releases", "download"])),
-            pages,
-            walking: tokio::sync::Mutex::new(()),
+            pages: pages.map(Arc::new),
+            walking: tokio::sync::Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -130,9 +131,10 @@ impl GithubReleases {
 
     async fn read_page(
         &self,
+        cached_pages: &mut BTreeMap<NonZeroUsize, ParsedPage>,
         number: NonZeroUsize,
         on_listing: Option<&(dyn Fn(ListedPage) + Sync)>,
-    ) -> Result<Vec<GithubRelease>, FeedFailure<HostProblem, HostDifference>> {
+    ) -> Result<ParsedPage, FeedFailure<HostProblem, HostDifference>> {
         if let (Some(on_listing), Some(host)) = (on_listing, self.releases.host_str()) {
             on_listing(ListedPage {
                 host: host.to_owned(),
@@ -146,50 +148,50 @@ impl GithubReleases {
                 .append_pair("per_page", &RELEASES_PER_PAGE.to_string())
                 .append_pair("page", &number.to_string());
         }
-        let stored = self.read_stored_releases(number);
+        let (stored, from_memory) = match cached_pages.get(&number) {
+            Some(cached) => (Some(cached.clone()), true),
+            None => (self.read_stored_releases(number).await, false),
+        };
         let request = HostRequest {
             fields: build_api_fields(),
-            entity_tag: stored.as_ref().map(|stored| stored.entity_tag.as_str()),
+            entity_tag: stored
+                .as_ref()
+                .and_then(|stored| stored.entity_tag.as_deref()),
             ..HostRequest::file(&address)
         };
         let read = read_changed_page(&*self.host, request).await;
         let Some(read) = read.transpose() else {
-            return stored
-                .map(|stored| stored.releases)
-                .ok_or_else(|| build_other_bytes_failure(&address));
+            let stored = stored.ok_or_else(|| build_other_bytes_failure(&address))?;
+            if !from_memory {
+                drop(cached_pages.insert(number, stored.clone()));
+            }
+            return Ok(stored);
         };
         let page = read_text(&address, read, PAGE_LIMIT)?;
-        let releases = serde_json::from_str(&page.text).map_err(|error| {
+        let releases: Vec<GithubRelease> = serde_json::from_str(&page.text).map_err(|error| {
             let difference = HostDifference::new(&address, HostDifferenceKind::UnreadableDocument);
             log::warn!("{difference}: {error}");
             FeedFailure::Differs(difference)
         })?;
+        let parsed = ParsedPage::from_releases(releases, page.entity_tag.clone());
         if let (Some(pages), Some(entity_tag)) = (&self.pages, page.entity_tag) {
-            pages
-                .store_page(
-                    number,
-                    &StoredPage {
-                        entity_tag,
-                        body: page.text,
-                    },
-                )
+            let pages = Arc::clone(pages);
+            let body = page.text;
+            run_blocking(move || pages.store_page(number, &StoredPage { entity_tag, body }))
+                .await
                 .map_err(FeedFailure::Store)?;
+            drop(cached_pages.insert(number, parsed.clone()));
+        } else {
+            drop(cached_pages.remove(&number));
         }
-        Ok(releases)
+        Ok(parsed)
     }
 
-    /// Runs `walk` while no other walk through the pages runs.
-    async fn walk_alone<T>(&self, walk: impl AsyncFnOnce() -> T) -> T {
-        let _walk_lock = self.walking.lock().await;
-        walk().await
-    }
-
-    fn read_stored_releases(&self, number: NonZeroUsize) -> Option<StoredReleases> {
-        let page = self.pages.as_ref()?.read_stored_page(number)?;
-        Some(StoredReleases {
-            releases: serde_json::from_str(&page.body).ok()?,
-            entity_tag: page.entity_tag,
-        })
+    async fn read_stored_releases(&self, number: NonZeroUsize) -> Option<ParsedPage> {
+        let pages = Arc::clone(self.pages.as_ref()?);
+        let page = run_blocking(move || pages.read_stored_page(number)).await?;
+        let releases: Vec<GithubRelease> = serde_json::from_str(&page.body).ok()?;
+        Some(ParsedPage::from_releases(releases, Some(page.entity_tag)))
     }
 }
 
@@ -202,9 +204,26 @@ pub struct ListedPage {
     pub number: NonZeroUsize,
 }
 
-struct StoredReleases {
-    entity_tag: String,
-    releases: Vec<GithubRelease>,
+#[derive(Clone)]
+struct ParsedPage {
+    entity_tag: Option<String>,
+    raw_count: usize,
+    published: Arc<[PublishedRelease]>,
+}
+
+impl ParsedPage {
+    fn from_releases(releases: Vec<GithubRelease>, entity_tag: Option<String>) -> Self {
+        let raw_count = releases.len();
+        let published: Arc<[PublishedRelease]> = releases
+            .into_iter()
+            .filter_map(parse_published_release)
+            .collect();
+        Self {
+            entity_tag,
+            raw_count,
+            published,
+        }
+    }
 }
 
 fn build_api_fields() -> HeaderMap {
@@ -302,23 +321,35 @@ impl ReleaseFeed<HostProblem, HostDifference, ListedPage> for GithubReleases {
         on_listing: Option<&'a (dyn Fn(ListedPage) + Sync)>,
     ) -> BoxFuture<'a, Result<Vec<PublishedRelease>, FeedFailure<HostProblem, HostDifference>>>
     {
-        self.walk_alone(async move || {
+        async move {
+            let mut cached_pages = self.walking.lock().await;
             let mut releases = Vec::new();
             for number in iter::successors(Some(NonZeroUsize::MIN), |page| page.checked_add(1)) {
-                let page = self.read_page(number, on_listing).await?;
-                let last = page.len() < RELEASES_PER_PAGE;
-                let published: Vec<_> = page
-                    .into_iter()
-                    .filter_map(parse_published_release)
-                    .collect();
-                let reaches_bound = published.iter().any(|release| bound.is_passed_by(release));
-                releases.extend(published);
+                let page = self
+                    .read_page(&mut cached_pages, number, on_listing)
+                    .await?;
+                let last = page.raw_count < RELEASES_PER_PAGE;
+                let reaches_bound = page
+                    .published
+                    .iter()
+                    .any(|release| bound.is_passed_by(release));
+                releases.extend(page.published.iter().cloned());
                 if last || reaches_bound {
                     break;
                 }
             }
+            if matches!(bound, FeedBound::PublishedAfter(_))
+                && let Some(pages) = &self.pages
+            {
+                let keep: BTreeSet<Sha256Digest> = releases
+                    .iter()
+                    .map(|release| release.manifest_sha256)
+                    .collect();
+                let pages = Arc::clone(pages);
+                run_blocking(move || pages.prune_manifests(&keep)).await;
+            }
             Ok(releases)
-        })
+        }
         .boxed()
     }
 
@@ -327,15 +358,32 @@ impl ReleaseFeed<HostProblem, HostDifference, ListedPage> for GithubReleases {
         release: &'a PublishedRelease,
     ) -> BoxFuture<'a, Result<String, FeedFailure<HostProblem, HostDifference>>> {
         async move {
+            if let Some(pages) = &self.pages {
+                let pages = Arc::clone(pages);
+                let digest = release.manifest_sha256;
+                if let Some(text) =
+                    run_blocking(move || pages.read_stored_manifest(digest, MANIFEST_LIMIT)).await
+                {
+                    return Ok(text);
+                }
+            }
             let address = self.build_asset_address(&release.tag, &ReleaseFile::Manifest.name());
             let request = HostRequest::file(&address);
             let read = read_document(&*self.host, request, MANIFEST_LIMIT).await;
             let text = read_text(&address, read, MANIFEST_LIMIT)?.text;
-            if Sha256Digest::of(text.as_bytes()) == release.manifest_sha256 {
-                Ok(text)
-            } else {
-                Err(build_other_bytes_failure(&address))
+            if Sha256Digest::of(text.as_bytes()) != release.manifest_sha256 {
+                return Err(build_other_bytes_failure(&address));
             }
+            if let Some(pages) = &self.pages {
+                let pages = Arc::clone(pages);
+                let digest = release.manifest_sha256;
+                let bytes = text.as_bytes().to_vec();
+                if let Err(error) = run_blocking(move || pages.store_manifest(digest, &bytes)).await
+                {
+                    log::warn!("manifest {digest} could not be cached on disk: {error}");
+                }
+            }
+            Ok(text)
         }
         .boxed()
     }

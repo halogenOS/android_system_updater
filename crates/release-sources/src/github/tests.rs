@@ -308,6 +308,50 @@ async fn the_manifest_is_read_from_the_files_of_its_release() {
 }
 
 #[tokio::test]
+async fn a_stored_manifest_is_reused_without_contacting_the_host() {
+    let host = MemoryHost::with([(MANIFEST_ADDRESS, HostedFile::of(MANIFEST))]);
+    let pages = TempDir::new().unwrap();
+    let release = parse_published_release(build_listed_release(1, &build_title(DEVICE))).unwrap();
+    assert_eq!(
+        build_feed(host.clone(), &pages)
+            .read_manifest(&release)
+            .await
+            .unwrap(),
+        "{}"
+    );
+    assert_eq!(host.requests(), [MANIFEST_ADDRESS]);
+
+    let offline = MemoryHost::with::<&str>([]);
+    assert_eq!(
+        build_feed(offline.clone(), &pages)
+            .read_manifest(&release)
+            .await
+            .unwrap(),
+        "{}"
+    );
+    assert!(offline.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_corrupted_stored_manifest_is_fetched_again() {
+    let host = MemoryHost::with([(MANIFEST_ADDRESS, HostedFile::of(MANIFEST))]);
+    let pages = TempDir::new().unwrap();
+    let release = parse_published_release(build_listed_release(1, &build_title(DEVICE))).unwrap();
+    PageCache::new(pages.path().to_owned())
+        .store_manifest(release.manifest_sha256, b"corrupt")
+        .unwrap();
+
+    assert_eq!(
+        build_feed(host.clone(), &pages)
+            .read_manifest(&release)
+            .await
+            .unwrap(),
+        "{}"
+    );
+    assert_eq!(host.requests(), [MANIFEST_ADDRESS]);
+}
+
+#[tokio::test]
 async fn a_manifest_of_another_digest_than_listed_differs() {
     let host = MemoryHost::with([(MANIFEST_ADDRESS, HostedFile::of(b"[]"))]);
     let pages = TempDir::new().unwrap();

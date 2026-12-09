@@ -15,6 +15,7 @@ use release_sources::{
 };
 use running_slot::{IndexProgress, PartitionOpener, RunningSlot};
 use sha256::Sha256Digest;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 use update_core::{
     Channel, CheckOutcome, NotOffered, OfferedRelease, OpenRefusal, PayloadFacts, PieceSource,
@@ -40,6 +41,10 @@ pub struct PublishedReleases {
     feed: GithubReleases,
     running: RunningBuild,
     running_slot: Arc<dyn PartitionOpener>,
+    /// The last running-slot index, keyed by the offered payload's SHA-256 digest. Held across
+    /// indexing so a concurrent check and open for the same payload share one pass over the
+    /// partitions instead of hashing them twice.
+    indexed_slot: AsyncMutex<Option<(Sha256Digest, Arc<RunningSlot>)>>,
     /// Held while a store of pieces opens. The opening of a payload whose open was dropped keeps
     /// running, and the store opened after it would otherwise be deleted by it.
     store_opening: Arc<Mutex<()>>,
@@ -82,6 +87,7 @@ impl PublishedReleases {
             feed,
             running,
             running_slot,
+            indexed_slot: AsyncMutex::new(None),
             store_opening: Arc::default(),
         })
     }
@@ -108,16 +114,18 @@ impl PublishedReleases {
                 Problem::of_read(&failure, SystemTime::now())
             })?;
         let offered = outcome.offered().and_then(|judged| match &judged.reading {
-            Reading::Offered { release, .. } => Some(Arc::clone(release.release())),
+            Reading::Offered { release, .. } => {
+                Some((release.payload().sha256, Arc::clone(release.release())))
+            }
             Reading::NotOffered(_) => None,
         });
         Ok(match offered {
-            Some(release) => {
+            Some((payload, release)) => {
                 let report_indexed = |progress: IndexProgress| report.report_stage(progress.into());
                 let slot = self
-                    .index_running_slot(&release, Some(&report_indexed))
+                    .index_running_slot(payload, &release, Some(&report_indexed))
                     .await;
-                outcome.with_offered_pieces_held(&|piece| slot.holds(piece))
+                outcome.with_offered_pieces_held(&|piece| RunningSlot::holds(&slot, piece))
             }
             None => outcome,
         })
@@ -125,17 +133,27 @@ impl PublishedReleases {
 
     async fn index_running_slot(
         &self,
+        payload: Sha256Digest,
         release: &Release,
         report: Option<&(dyn Fn(IndexProgress) + Sync)>,
-    ) -> RunningSlot {
-        RunningSlot::index(release, Arc::clone(&self.running_slot), report).await
+    ) -> Arc<RunningSlot> {
+        let mut indexed = self.indexed_slot.lock().await;
+        if let Some((stored_payload, slot)) = indexed.as_ref()
+            && *stored_payload == payload
+        {
+            return Arc::clone(slot);
+        }
+        let slot =
+            Arc::new(RunningSlot::index(release, Arc::clone(&self.running_slot), report).await);
+        *indexed = Some((payload, Arc::clone(&slot)));
+        slot
     }
 
     fn build_piece_sources(
         &self,
         tag: &ReleaseTag,
         release: &Arc<Release>,
-        running_slot: RunningSlot,
+        running_slot: Arc<RunningSlot>,
         stock_folder: PathBuf,
     ) -> Result<Vec<Box<dyn PieceSource<HostProblem, Difference>>>, AddressError> {
         Ok(vec![
@@ -186,7 +204,7 @@ impl SessionOpener for PublishedReleases {
             Problem::LocalFault(LocalFault::StorageFails)
         })?;
         let release = Arc::clone(offered.release());
-        let running_slot = self.index_running_slot(&release, None).await;
+        let running_slot = self.index_running_slot(payload, &release, None).await;
         let sources = self
             .build_piece_sources(&tag, &release, running_slot, stock_folder)
             .map_err(|failure| {

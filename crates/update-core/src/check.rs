@@ -153,10 +153,11 @@ pub async fn check<P, D, L>(
 
 /// The tag of the release whose manifest lists the build time of `running`, among `published`,
 /// the releases for its device in every channel. A release read by the walk, in `judged`, is not
-/// read again. Otherwise the releases are read oldest first, since the release of the running
-/// build is published soon after the build, and the search stops at the first release built
-/// after `running`: a tag orders releases by their build time. A manifest that cannot be read
-/// ends the search without a tag, logged, so that the outcome of the walk stays usable.
+/// read again, and its build time narrows the searched minute range because a tag's minute orders
+/// builds across minutes. Remaining candidates are binary-searched by tag minute, checking any
+/// same-minute cluster in ascending tag order so the smallest matching tag wins deterministically
+/// even when multiple releases share a minute or timestamp. A manifest that cannot be read ends
+/// the search without a tag, logged, so that the outcome of the walk stays usable.
 async fn find_running_release<P, D, L>(
     feed: &dyn ReleaseFeed<P, D, L>,
     running: &RunningBuild,
@@ -164,34 +165,83 @@ async fn find_running_release<P, D, L>(
     judged: &[JudgedRelease],
     progress: &dyn CheckProgress<L>,
 ) -> Option<ReleaseTag> {
-    if let Some(found) = judged
-        .iter()
-        .find(|judged| judged.reading.built_at() == Some(running.built_at))
-    {
-        return Some(found.published.tag);
+    let mut lower_minute: Option<chrono::NaiveDateTime> = None;
+    let mut upper_minute: Option<chrono::NaiveDateTime> = None;
+    let mut judged_match: Option<ReleaseTag> = None;
+    for entry in judged {
+        let Some(built_at) = entry.reading.built_at() else {
+            continue;
+        };
+        let minute = entry.published.tag.built_at;
+        match built_at.seconds().cmp(&running.built_at.seconds()) {
+            Ordering::Equal => {
+                judged_match = Some(
+                    judged_match
+                        .map_or(entry.published.tag, |found| found.min(entry.published.tag)),
+                );
+            }
+            Ordering::Less => {
+                lower_minute = Some(lower_minute.map_or(minute, |bound| bound.max(minute)));
+            }
+            Ordering::Greater => {
+                upper_minute = Some(upper_minute.map_or(minute, |bound| bound.min(minute)));
+            }
+        }
+    }
+    if let Some(found) = judged_match {
+        return Some(found);
     }
     published.retain(|release| {
-        judged
-            .iter()
-            .all(|judged| judged.published.tag != release.tag)
+        let minute = release.tag.built_at;
+        lower_minute.is_none_or(|bound| minute >= bound)
+            && upper_minute.is_none_or(|bound| minute <= bound)
+            && judged
+                .iter()
+                .all(|judged| judged.published.tag != release.tag)
     });
     published.sort_by_key(|release| release.tag);
-    for release in published {
-        let judged = judge_published_release(feed, running, &release, Some(progress)).await;
-        let built_at = match judged {
-            Ok(reading) => reading.built_at(),
-            Err(failure) => {
-                log::warn!(
-                    "the release {} cannot be compared with the running build: {failure}",
-                    release.tag
-                );
-                return None;
+    let mut low = 0;
+    let mut high = published.len();
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let minute = published[mid].tag.built_at;
+        let mut cluster_start = mid;
+        while cluster_start > low && published[cluster_start - 1].tag.built_at == minute {
+            cluster_start -= 1;
+        }
+        let mut cluster_end = mid + 1;
+        while cluster_end < high && published[cluster_end].tag.built_at == minute {
+            cluster_end += 1;
+        }
+        let mut saw_less = false;
+        let mut saw_greater = false;
+        for release in &published[cluster_start..cluster_end] {
+            let judged = judge_published_release(feed, running, release, Some(progress)).await;
+            let built_at = match judged {
+                Ok(reading) => reading.built_at(),
+                Err(failure) => {
+                    log::warn!(
+                        "the release {} cannot be compared with the running build: {failure}",
+                        release.tag
+                    );
+                    return None;
+                }
+            };
+            match built_at.map(|time| time.seconds().cmp(&running.built_at.seconds())) {
+                Some(Ordering::Equal) => return Some(release.tag),
+                Some(Ordering::Less) => saw_less = true,
+                Some(Ordering::Greater) => saw_greater = true,
+                None => {}
             }
-        };
-        match built_at.map(|time| time.seconds().cmp(&running.built_at.seconds())) {
-            Some(Ordering::Equal) => return Some(release.tag),
-            Some(Ordering::Greater) => return None,
-            Some(Ordering::Less) | None => {}
+        }
+        match (saw_less, saw_greater) {
+            (true, false) => low = cluster_end,
+            (false, true) => high = cluster_start,
+            (true, true) => return None,
+            (false, false) => {
+                drop(published.drain(cluster_start..cluster_end));
+                high -= cluster_end - cluster_start;
+            }
         }
     }
     None
