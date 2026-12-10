@@ -17,6 +17,7 @@ import custom.updater.problem.UpdateProblem
 import custom.updater.record.InstallAttempt
 import custom.updater.release.InstallTarget
 import custom.updater.release.OfferedRelease
+import custom.updater.schedule.UpdateOfferNotice
 import custom.updater.text.formatLocalProblem
 import custom.updater.text.formatProblem
 import custom.updater.text.labelRes
@@ -64,15 +65,18 @@ class UpdateNotifications(private val context: Context) {
     fun showInstallProgress(shown: InstallProgressShown) =
         manager.notify(Shown.INSTALL_PROGRESS.id, buildInstallProgress(shown))
 
-    fun showAvailable(release: OfferedRelease, installsTonight: Boolean, canInstall: Boolean) {
+    fun showAvailable(release: OfferedRelease, notice: UpdateOfferNotice) {
+        val textRes = when (notice) {
+            UpdateOfferNotice.READY_TO_INSTALL -> R.string.notification_available_text
+            UpdateOfferNotice.INSTALLS_TONIGHT -> R.string.notification_available_tonight_text
+            UpdateOfferNotice.SIDELOAD_TO_ACTIVATE -> R.string.notification_available_sideload_text
+            UpdateOfferNotice.AVAILABLE_ONLY -> R.string.notification_available_view_text
+        }
         val notification = statusBuilder(
             title = context.getString(R.string.state_available),
-            text = context.getString(
-                if (installsTonight) R.string.notification_available_tonight_text else R.string.notification_available_text,
-                release.tag.text,
-            ),
+            text = context.getString(textRes, release.tag.text),
         )
-        if (canInstall && !installsTonight) {
+        if (notice == UpdateOfferNotice.READY_TO_INSTALL) {
             val installIntent = PendingIntent.getActivity(
                 context,
                 INSTALL_ACTION_REQUEST_CODE,

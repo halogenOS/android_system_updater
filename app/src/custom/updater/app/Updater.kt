@@ -69,6 +69,7 @@ class Updater(context: Context, val scope: CoroutineScope) {
         localInspector = localInspector,
         network = MeteredNetworkWatch(context.getSystemService(ConnectivityManager::class.java)),
         runningBuild = { system.named(checker.state.value.report?.runningTag) },
+        system = system,
         events = AppInstallEvents(context),
     )
     val automatic = AutomaticUpdates(
@@ -79,6 +80,7 @@ class Updater(context: Context, val scope: CoroutineScope) {
         jobs = jobs,
         offers = notifications::showAvailable,
         power = context.getSystemService(PowerManager::class.java),
+        system = system,
     )
     val settings = SettingsEditor(records, checker, jobs, automatic)
     val reconciler = AttemptReconciler(
@@ -152,6 +154,9 @@ class Updater(context: Context, val scope: CoroutineScope) {
         const val RECORD_FILE_NAME = "updater_state.json"
         const val DISPLAY_VERSION_PROPERTY = "ro.custom.display.version"
         const val SLOT_SUFFIX_PROPERTY = "ro.boot.slot_suffix"
+        const val VIRTUAL_AB_ENABLED_PROPERTY = "ro.virtual_ab.enabled"
+        const val VIRTUAL_AB_USERSPACE_SNAPSHOTS_PROPERTY = "ro.virtual_ab.userspace.snapshots.enabled"
+        const val VENDOR_RELEASE_PROPERTY = "ro.vendor.build.version.release_or_codename"
         val BUILD_DATE_FORMAT: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyyMMdd", Locale.ROOT).withZone(ZoneOffset.UTC)
 
@@ -164,6 +169,11 @@ class Updater(context: Context, val scope: CoroutineScope) {
                 customVersion != null -> customVersion
                 else -> Build.DISPLAY
             }
+            val virtualAb = SystemProperties.getBoolean(VIRTUAL_AB_ENABLED_PROPERTY, false)
+            val vendorRelease = SystemProperties.get(VENDOR_RELEASE_PROPERTY, "")
+            val supportsInAppUpdates = !virtualAb ||
+                vendorRelease.contains("12") ||
+                SystemProperties.getBoolean(VIRTUAL_AB_USERSPACE_SNAPSHOTS_PROPERTY, false)
             return SystemBuild(
                 displayName = displayName,
                 builtAt = builtAt,
@@ -171,6 +181,7 @@ class Updater(context: Context, val scope: CoroutineScope) {
                 fingerprint = Build.FINGERPRINT,
                 isUserBuild = Build.TYPE == "user",
                 slotSuffix = SystemProperties.get(SLOT_SUFFIX_PROPERTY, "").takeIf { it.isNotEmpty() },
+                supportsInAppUpdates = supportsInAppUpdates,
             )
         }
     }

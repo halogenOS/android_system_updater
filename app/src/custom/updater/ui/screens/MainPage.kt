@@ -6,6 +6,7 @@ package custom.updater.ui.screens
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import custom.updater.R
 import custom.updater.ui.MainScreen
 import custom.updater.ui.UpdaterViewModel
@@ -13,6 +14,7 @@ import custom.updater.ui.components.FillEntry
 import custom.updater.ui.components.FillSurface
 import custom.updater.ui.components.FillingCard
 import custom.updater.ui.components.FloorHeight
+import custom.updater.ui.components.ProblemCard
 import custom.updater.ui.components.StackedFloorHeight
 import custom.updater.ui.components.UpdaterPage
 import custom.updater.ui.components.WideLayout
@@ -36,7 +38,11 @@ private val MainScreen.look: CardLook
             tone = UpdaterColors::teal,
             level = 0f,
             entry = FillEntry(fromLevel = 0f, durationMillis = 900, fromBelowFloor = true),
-            floor = if (installsTonight) StackedFloorHeight else FloorHeight,
+            floor = when {
+                !facts.supportsInAppUpdates -> 0.dp
+                installsTonight -> StackedFloorHeight
+                else -> FloorHeight
+            },
         )
         is MainScreen.Installing -> CardLook(
             tone = UpdaterColors::teal,
@@ -92,6 +98,18 @@ fun MainPage(
             }
         },
     ) {
+        if (!screen.facts.supportsInAppUpdates) {
+            val messageRes = if (screen is MainScreen.Available) {
+                R.string.in_app_updates_unavailable_this_text
+            } else {
+                R.string.in_app_updates_unavailable_next_text
+            }
+            ProblemCard(
+                title = stringResource(R.string.in_app_updates_unavailable_title),
+                message = stringResource(messageRes),
+                action = null,
+            )
+        }
         when (screen) {
             is MainScreen.Available -> AvailableItems(screen, model, openSettings, pickLocalZip)
             is MainScreen.Installing -> InstallingItems(screen, openSettings)

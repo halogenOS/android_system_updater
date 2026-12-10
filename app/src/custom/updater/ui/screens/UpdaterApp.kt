@@ -34,7 +34,7 @@ fun UpdaterApp(model: UpdaterViewModel, onLeave: () -> Unit) {
     }
     BackHandler(enabled = settingsOpen) { settingsOpen = false }
     if (settingsOpen) {
-        SettingsPage(record, model, onBack = { settingsOpen = false })
+        SettingsPage(record, screen.facts.supportsInAppUpdates, model, onBack = { settingsOpen = false })
     } else {
         MainPage(
             screen = screen,

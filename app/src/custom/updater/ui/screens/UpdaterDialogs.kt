@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import custom.updater.R
+import custom.updater.install.InstallCannotStart
 import custom.updater.record.InstallAttempt
 import custom.updater.release.InstallTarget
 import custom.updater.text.formatBytes
@@ -49,7 +50,13 @@ fun UpdaterDialogContent(dialog: UpdaterDialog, model: UpdaterViewModel, openSet
             onDismiss = model::dismissDialog,
         )
         is UpdaterDialog.InstallBusy -> UpdaterAlert(
-            title = stringResource(R.string.busy_title),
+            title = stringResource(
+                if (dialog.reason == InstallCannotStart.IN_APP_UPDATES_UNAVAILABLE) {
+                    R.string.in_app_updates_unavailable_title
+                } else {
+                    R.string.busy_title
+                },
+            ),
             text = LocalContext.current.formatCannotStart(dialog.reason),
             confirm = stringResource(R.string.action_ok) to model::dismissDialog,
             dismiss = null,

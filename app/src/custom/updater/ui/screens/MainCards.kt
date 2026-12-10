@@ -64,17 +64,19 @@ fun AvailableCard(screen: MainScreen.Available, model: UpdaterViewModel) {
         }
         screen.networkPause?.let { VesselLine(AnnotatedString(context.formatNetworkPause(it)), UpdaterIcon.PAUSE) }
     }
-    VesselFloor(
-        stacked = screen.installsTonight,
-        buttons = listOf(
-            FloorButton(stringResource(R.string.action_install_now), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, { model.install(release) }),
-            if (screen.installsTonight) {
-                FloorButton(stringResource(R.string.action_cancel_install_tonight), UpdaterIcon.MOON, ButtonEmphasis.TONAL, model::cancelInstallTonight)
-            } else {
-                FloorButton(stringResource(R.string.action_install_tonight), UpdaterIcon.MOON, ButtonEmphasis.TONAL, { model.installTonight(release) })
-            },
-        ),
-    )
+    if (screen.facts.supportsInAppUpdates) {
+        VesselFloor(
+            stacked = screen.installsTonight,
+            buttons = listOf(
+                FloorButton(stringResource(R.string.action_install_now), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, { model.install(release) }),
+                if (screen.installsTonight) {
+                    FloorButton(stringResource(R.string.action_cancel_install_tonight), UpdaterIcon.MOON, ButtonEmphasis.TONAL, model::cancelInstallTonight)
+                } else {
+                    FloorButton(stringResource(R.string.action_install_tonight), UpdaterIcon.MOON, ButtonEmphasis.TONAL, { model.installTonight(release) })
+                },
+            ),
+        )
+    }
 }
 
 @Composable
@@ -157,13 +159,13 @@ fun RolledBackCard(screen: MainScreen.RolledBack, model: UpdaterViewModel, pickL
         VesselLine(annotateArgument(LocalContext.current.resources.getString(R.string.rolled_back_line), attempt.from.name, UpdaterType.lineEmphasis))
     }
     VesselFloor(
-        listOf(
+        listOfNotNull(
             when (val target = attempt.target) {
                 is InstallTarget.Published ->
                     FloorButton(stringResource(R.string.action_install_again), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, { model.install(target.release) })
                 is InstallTarget.LocalPackage ->
                     FloorButton(stringResource(R.string.action_choose_another_file), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, pickLocalZip)
-            },
+            }.takeIf { screen.facts.supportsInAppUpdates },
             FloorButton(stringResource(R.string.action_show_details), UpdaterIcon.NOTES, ButtonEmphasis.TONAL, { model.showDetails(attempt) }),
         ),
     )

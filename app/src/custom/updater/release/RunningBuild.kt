@@ -18,6 +18,7 @@ data class SystemBuild(
     val fingerprint: String,
     val isUserBuild: Boolean,
     val slotSuffix: String?,
+    val supportsInAppUpdates: Boolean,
 ) {
     fun named(runningTag: ReleaseTag?): RunningBuild = RunningBuild(
         name = runningTag?.text ?: displayName,

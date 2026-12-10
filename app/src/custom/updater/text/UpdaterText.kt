@@ -232,6 +232,7 @@ fun Context.formatCannotStart(reason: InstallCannotStart): String = getString(
         InstallCannotStart.UPDATE_WAITS_FOR_RESTART -> R.string.busy_waits_for_restart
         InstallCannotStart.PREVIOUS_UPDATE_FINISHING -> R.string.busy_previous_update_finishing
         InstallCannotStart.ENGINE_NOT_CONNECTED -> R.string.busy_engine_not_connected
+        InstallCannotStart.IN_APP_UPDATES_UNAVAILABLE -> R.string.in_app_updates_unavailable_this_text
     },
 )
 

@@ -35,6 +35,7 @@ data class PageFacts(
     val channel: UpdateChannel,
     val automaticUpdatesEnabled: Boolean,
     val checkSchedule: CheckSchedule,
+    val supportsInAppUpdates: Boolean,
 )
 
 sealed interface MainScreen {
@@ -102,6 +103,7 @@ fun deriveMainScreen(
         channel = record.channel,
         automaticUpdatesEnabled = record.automaticUpdatesEnabled,
         checkSchedule = record.checkSchedule,
+        supportsInAppUpdates = system.supportsInAppUpdates,
     )
     val session = installer.session
     val status = engine?.status
@@ -144,7 +146,7 @@ fun deriveMainScreen(
             MainScreen.Available(
                 facts = facts,
                 release = report.offered,
-                installsTonight = record.scheduledNightInstall?.tag == report.offered.tag,
+                installsTonight = system.supportsInAppUpdates && record.scheduledNightInstall?.tag == report.offered.tag,
                 stop = shownStop,
                 networkPause = installer.lastNetworkPause?.takeIf { it.release.tag == report.offered.tag }?.reason,
             )

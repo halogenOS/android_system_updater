@@ -27,6 +27,7 @@ import custom.updater.record.UpdaterRecord
 import custom.updater.release.InstallTarget
 import custom.updater.release.OfferedRelease
 import custom.updater.release.RunningBuild
+import custom.updater.release.SystemBuild
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -49,6 +50,7 @@ enum class InstallCannotStart {
     UPDATE_WAITS_FOR_RESTART,
     PREVIOUS_UPDATE_FINISHING,
     ENGINE_NOT_CONNECTED,
+    IN_APP_UPDATES_UNAVAILABLE,
 }
 
 sealed interface InstallRequest {
@@ -139,6 +141,7 @@ class Installer(
     private val localInspector: LocalOtaInspector,
     private val network: MeteredNetworkWatch,
     private val runningBuild: () -> RunningBuild,
+    private val system: SystemBuild,
     private val events: InstallEvents,
 ) {
     private val mutableSession = MutableStateFlow<PayloadSession?>(null)
@@ -252,6 +255,7 @@ class Installer(
     }
 
     private fun findCannotStart(): InstallCannotStart? {
+        if (!system.supportsInAppUpdates) return InstallCannotStart.IN_APP_UPDATES_UNAVAILABLE
         if (sessionJob?.isActive == true || pausing) return InstallCannotStart.ANOTHER_INSTALL_RUNS
         return when (engine.state.value?.status) {
             null -> InstallCannotStart.ENGINE_NOT_CONNECTED

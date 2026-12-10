@@ -53,7 +53,12 @@ private val ChoiceHeight = 80.dp
 private val ChoicesBottomPadding = 12.dp
 
 @Composable
-fun SettingsPage(record: UpdaterRecord, model: UpdaterViewModel, onBack: () -> Unit) {
+fun SettingsPage(
+    record: UpdaterRecord,
+    supportsInAppUpdates: Boolean,
+    model: UpdaterViewModel,
+    onBack: () -> Unit,
+) {
     val colors = LocalUpdaterColors.current
     UpdaterPage(
         title = stringResource(R.string.settings),
@@ -101,8 +106,10 @@ fun SettingsPage(record: UpdaterRecord, model: UpdaterViewModel, onBack: () -> U
                 options = InstallSchedule.entries.map { it to stringResource(it.labelRes) },
                 chosen = record.installSchedule,
                 onChoose = model::chooseInstallSchedule,
-                enabled = record.automaticUpdatesEnabled,
-                hint = stringResource(R.string.install_at_night_hint),
+                enabled = record.automaticUpdatesEnabled && supportsInAppUpdates,
+                hint = stringResource(
+                    if (supportsInAppUpdates) R.string.install_at_night_hint else R.string.in_app_updates_unavailable_settings_hint,
+                ),
             )
         }
         PlainCard(stringResource(R.string.downloads_title)) {
@@ -112,6 +119,8 @@ fun SettingsPage(record: UpdaterRecord, model: UpdaterViewModel, onBack: () -> U
                 options = MobileDataPolicy.entries.map { it to stringResource(it.labelRes) },
                 chosen = record.mobileDataPolicy,
                 onChoose = model::chooseMobileDataPolicy,
+                enabled = supportsInAppUpdates,
+                hint = stringResource(R.string.in_app_updates_unavailable_settings_hint).takeUnless { supportsInAppUpdates },
             )
         }
     }

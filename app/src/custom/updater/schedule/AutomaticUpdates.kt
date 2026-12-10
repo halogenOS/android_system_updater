@@ -21,10 +21,18 @@ import custom.updater.record.RecordStore
 import custom.updater.record.ScheduleOrigin
 import custom.updater.record.ScheduledNightInstall
 import custom.updater.release.OfferedRelease
+import custom.updater.release.SystemBuild
 import java.time.ZonedDateTime
 
+enum class UpdateOfferNotice {
+    READY_TO_INSTALL,
+    INSTALLS_TONIGHT,
+    SIDELOAD_TO_ACTIVATE,
+    AVAILABLE_ONLY,
+}
+
 fun interface UpdateOfferListener {
-    fun onUpdateOffered(release: OfferedRelease, installsTonight: Boolean, canInstall: Boolean)
+    fun onUpdateOffered(release: OfferedRelease, notice: UpdateOfferNotice)
 }
 
 class AutomaticUpdates(
@@ -35,6 +43,7 @@ class AutomaticUpdates(
     private val jobs: UpdateJobs,
     private val offers: UpdateOfferListener,
     private val power: PowerManager,
+    private val system: SystemBuild,
 ) {
     suspend fun runReconcileCheck(): Boolean = checker.check().shouldRetry
 
@@ -49,33 +58,45 @@ class AutomaticUpdates(
         if (appliedBefore || installer.session.value != null || record.scheduledNightInstall?.tag == offered.tag) {
             return false
         }
+        if (!system.supportsInAppUpdates) {
+            offers.onUpdateOffered(offered, UpdateOfferNotice.SIDELOAD_TO_ACTIVATE)
+            return false
+        }
         if (installer.hasPausedLocalInstall) {
-            offers.onUpdateOffered(offered, installsTonight = false, canInstall = false)
+            offers.onUpdateOffered(offered, UpdateOfferNotice.AVAILABLE_ONLY)
             return false
         }
         when (record.installSchedule) {
             InstallSchedule.NOTIFY_ONLY ->
-                offers.onUpdateOffered(offered, installsTonight = false, canInstall = installer.canStartInstall)
+                offers.onUpdateOffered(
+                    offered,
+                    if (installer.canStartInstall) UpdateOfferNotice.READY_TO_INSTALL else UpdateOfferNotice.AVAILABLE_ONLY,
+                )
             InstallSchedule.RIGHT_AWAY -> {
                 val request = installer.requestInstall(offered, InstallOrigin.AUTOMATIC)
                 if (request != InstallRequest.Started) {
                     offers.onUpdateOffered(
                         offered,
-                        installsTonight = false,
-                        canInstall = request !is InstallRequest.Busy,
+                        if (request is InstallRequest.Busy) UpdateOfferNotice.AVAILABLE_ONLY else UpdateOfferNotice.READY_TO_INSTALL,
                     )
                 }
             }
             InstallSchedule.AT_NIGHT -> {
                 installTonight(offered, ScheduleOrigin.AUTOMATIC)
                 val scheduled = records.record.value.scheduledNightInstall?.tag == offered.tag
-                offers.onUpdateOffered(offered, installsTonight = scheduled, canInstall = !scheduled && installer.canStartInstall)
+                val notice = when {
+                    scheduled -> UpdateOfferNotice.INSTALLS_TONIGHT
+                    installer.canStartInstall -> UpdateOfferNotice.READY_TO_INSTALL
+                    else -> UpdateOfferNotice.AVAILABLE_ONLY
+                }
+                offers.onUpdateOffered(offered, notice)
             }
         }
         return false
     }
 
     suspend fun installTonight(release: OfferedRelease, origin: ScheduleOrigin = ScheduleOrigin.PERSON) {
+        if (!system.supportsInAppUpdates) return
         val record = records.update { current ->
             val effectiveOrigin = if (current.scheduledNightInstall?.origin == ScheduleOrigin.PERSON) {
                 ScheduleOrigin.PERSON
@@ -89,12 +110,18 @@ class AutomaticUpdates(
 
     suspend fun rescheduleInstallTonight() {
         val record = records.record.value
-        if (record.scheduledNightInstall != null) scheduleNightInstallOrForget(record.mobileDataPolicy)
+        if (record.scheduledNightInstall != null && system.supportsInAppUpdates) {
+            scheduleNightInstallOrForget(record.mobileDataPolicy)
+        }
     }
 
     suspend fun restoreInstallTonight() {
         val record = records.record.value
         val scheduled = record.scheduledNightInstall ?: return
+        if (!system.supportsInAppUpdates) {
+            cancelInstallTonight()
+            return
+        }
         if (!scheduled.origin.isPermitted(record.automaticUpdatesEnabled)) {
             cancelAutomaticInstallTonight()
             return
@@ -126,6 +153,10 @@ class AutomaticUpdates(
     suspend fun runNightInstall(): Boolean {
         val record = records.record.value
         val scheduled = record.scheduledNightInstall ?: return false
+        if (!system.supportsInAppUpdates) {
+            cancelInstallTonight()
+            return false
+        }
         if (!scheduled.origin.isPermitted(record.automaticUpdatesEnabled)) {
             cancelAutomaticInstallTonight()
             return false
@@ -156,7 +187,9 @@ class AutomaticUpdates(
             is InstallRequest.Busy -> when (request.reason) {
                 InstallCannotStart.ANOTHER_INSTALL_RUNS ->
                     installer.session.value?.target?.matchesRelease(offered.tag) != true
-                InstallCannotStart.UPDATE_WAITS_FOR_RESTART -> false
+                InstallCannotStart.UPDATE_WAITS_FOR_RESTART,
+                InstallCannotStart.IN_APP_UPDATES_UNAVAILABLE,
+                -> false
                 InstallCannotStart.PREVIOUS_UPDATE_FINISHING, InstallCannotStart.ENGINE_NOT_CONNECTED -> true
             }
         }

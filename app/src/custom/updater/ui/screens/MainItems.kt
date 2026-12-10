@@ -56,6 +56,7 @@ private fun localInstallRow(pickLocalZip: () -> Unit) = GroupRow.Link(
 @Composable
 private fun StoppedInstallCard(
     stop: InstallStop,
+    allowRetry: Boolean,
     onRetryPublished: (OfferedRelease) -> Unit,
     pickLocalZip: () -> Unit,
 ) {
@@ -63,13 +64,13 @@ private fun StoppedInstallCard(
     val (message, action) = when (val target = stop.target) {
         is InstallTarget.Published -> context.formatProblem(stop.problem) to
             (stringResource(R.string.action_try_again) to { onRetryPublished(target.release) })
-                .takeIf { stop.problem.isTemporary }
+                .takeIf { allowRetry && stop.problem.isTemporary }
         is InstallTarget.LocalPackage -> {
             val localAction = when (stop.problem.localNextStep) {
                 NextStep.ChooseAnotherFile -> stringResource(R.string.action_choose_another_file) to pickLocalZip
                 NextStep.ReselectLocalFile -> stringResource(R.string.action_select_file) to pickLocalZip
                 else -> null
-            }
+            }.takeIf { allowRetry }
             context.formatLocalProblem(stop.problem) to localAction
         }
     }
@@ -87,9 +88,15 @@ fun AvailableItems(
     openSettings: () -> Unit,
     pickLocalZip: () -> Unit,
 ) {
-    screen.stop?.let { StoppedInstallCard(it, model::install, pickLocalZip) }
+    screen.stop?.let { StoppedInstallCard(it, screen.facts.supportsInAppUpdates, model::install, pickLocalZip) }
     NotesCard(stringResource(R.string.notes_title), screen.release.notes)
-    RowGroup(listOf(thisPhoneRow(screen.facts), localInstallRow(pickLocalZip), settingsRow(screen.facts, openSettings)))
+    RowGroup(
+        listOfNotNull(
+            thisPhoneRow(screen.facts),
+            localInstallRow(pickLocalZip).takeIf { screen.facts.supportsInAppUpdates },
+            settingsRow(screen.facts, openSettings),
+        ),
+    )
 }
 
 @Composable
@@ -118,7 +125,12 @@ fun ReadyItems(screen: MainScreen.Ready, openSettings: () -> Unit) {
 @Composable
 fun RolledBackItems(screen: MainScreen.RolledBack, openSettings: () -> Unit, pickLocalZip: () -> Unit) {
     screen.attempt.target.notes?.let { NotesCard(stringResource(R.string.notes_title), it) }
-    RowGroup(listOf(localInstallRow(pickLocalZip), settingsRow(screen.facts, openSettings)))
+    RowGroup(
+        listOfNotNull(
+            localInstallRow(pickLocalZip).takeIf { screen.facts.supportsInAppUpdates },
+            settingsRow(screen.facts, openSettings),
+        ),
+    )
 }
 
 @Composable
@@ -129,7 +141,7 @@ fun UpToDateItems(
     pickLocalZip: () -> Unit,
 ) {
     val context = LocalContext.current
-    screen.stop?.let { StoppedInstallCard(it, model::install, pickLocalZip) }
+    screen.stop?.let { StoppedInstallCard(it, screen.facts.supportsInAppUpdates, model::install, pickLocalZip) }
     if (screen.problem != null) {
         ProblemCard(
             title = stringResource(R.string.check_failed),
@@ -148,7 +160,7 @@ fun UpToDateItems(
                     chip = context.standingChip(it),
                 )
             },
-            localInstallRow(pickLocalZip),
+            localInstallRow(pickLocalZip).takeIf { screen.facts.supportsInAppUpdates },
             settingsRow(screen.facts, openSettings),
         ),
     )
