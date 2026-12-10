@@ -9,6 +9,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import custom.updater.R
 import custom.updater.install.InstallStep
+import custom.updater.release.InstallTarget
 import custom.updater.schedule.NightSpan
 import custom.updater.text.formatAmount
 import custom.updater.text.formatBytes
@@ -79,9 +80,9 @@ fun AvailableCard(screen: MainScreen.Available, model: UpdaterViewModel) {
 @Composable
 fun InstallingCard(screen: MainScreen.Installing, model: UpdaterViewModel) {
     val context = LocalContext.current
-    VesselHead(MarkShape.COOKIE9, UpdaterIcon.DOWNLOAD, working = !screen.paused, tag = screen.release.tag.kind) {
+    VesselHead(MarkShape.COOKIE9, UpdaterIcon.DOWNLOAD, working = !screen.paused, tag = screen.target.kind) {
         StateHeading(stringResource(R.string.state_installing), small = true)
-        VersionText(screen.release.tag.text)
+        VersionText(screen.target.displayName)
     }
     val percent = screen.progress.percent
     val amount = screen.download?.let { context.formatAmount(it.downloaded, it.total) }
@@ -109,13 +110,13 @@ fun InstallingCard(screen: MainScreen.Installing, model: UpdaterViewModel) {
                 step == screen.progress.step -> StepState.NOW
                 else -> StepState.NEXT
             }
-            stringResource(step.labelRes(finished = state == StepState.DONE)) to state
+            stringResource(step.labelRes(finished = state == StepState.DONE, transfer = screen.progress.transfer)) to state
         },
     )
     VesselFloor(
         listOf(
             if (screen.paused) {
-                FloorButton(stringResource(R.string.action_resume), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, { model.install(screen.release) })
+                FloorButton(stringResource(R.string.action_resume), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, { model.resume(screen.target) })
             } else {
                 FloorButton(stringResource(R.string.action_pause), UpdaterIcon.PAUSE, ButtonEmphasis.TONAL, model::pause)
             },
@@ -126,9 +127,9 @@ fun InstallingCard(screen: MainScreen.Installing, model: UpdaterViewModel) {
 @Composable
 fun ReadyCard(screen: MainScreen.Ready, model: UpdaterViewModel) {
     val restartAt = LocalContext.current.formatTimeOfDay(NightSpan.RESTART.start)
-    VesselHead(MarkShape.FLOWER8, UpdaterIcon.RESTART, tag = screen.attempt.target.tag.kind) {
+    VesselHead(MarkShape.FLOWER8, UpdaterIcon.RESTART, tag = screen.attempt.target.kind) {
         StateHeading(stringResource(R.string.state_ready))
-        VersionText(screen.attempt.target.tag.text)
+        VersionText(screen.attempt.target.displayName)
         VesselLine(AnnotatedString(stringResource(R.string.installed_second_slot)), UpdaterIcon.CHECK)
         if (screen.restartTonight) {
             VesselLine(AnnotatedString(stringResource(R.string.restarts_tonight, restartAt)), UpdaterIcon.MOON)
@@ -148,16 +149,21 @@ fun ReadyCard(screen: MainScreen.Ready, model: UpdaterViewModel) {
 }
 
 @Composable
-fun RolledBackCard(screen: MainScreen.RolledBack, model: UpdaterViewModel) {
+fun RolledBackCard(screen: MainScreen.RolledBack, model: UpdaterViewModel, pickLocalZip: () -> Unit) {
     val attempt = screen.attempt
-    VesselHead(MarkShape.CLOVER4, UpdaterIcon.HISTORY, tag = attempt.target.tag.kind) {
+    VesselHead(MarkShape.CLOVER4, UpdaterIcon.HISTORY, tag = attempt.target.kind) {
         StateHeading(stringResource(R.string.state_rolled_back))
-        VersionText(attempt.target.tag.text)
+        VersionText(attempt.target.displayName)
         VesselLine(annotateArgument(LocalContext.current.resources.getString(R.string.rolled_back_line), attempt.from.name, UpdaterType.lineEmphasis))
     }
     VesselFloor(
         listOf(
-            FloorButton(stringResource(R.string.action_install_again), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, { model.install(attempt.target) }),
+            when (val target = attempt.target) {
+                is InstallTarget.Published ->
+                    FloorButton(stringResource(R.string.action_install_again), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, { model.install(target.release) })
+                is InstallTarget.LocalPackage ->
+                    FloorButton(stringResource(R.string.action_choose_another_file), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, pickLocalZip)
+            },
             FloorButton(stringResource(R.string.action_show_details), UpdaterIcon.NOTES, ButtonEmphasis.TONAL, { model.showDetails(attempt) }),
         ),
     )

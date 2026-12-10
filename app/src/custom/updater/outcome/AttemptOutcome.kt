@@ -6,6 +6,7 @@ package custom.updater.outcome
 import custom.updater.check.CheckState
 import custom.updater.engine.EngineStatus
 import custom.updater.record.InstallAttempt
+import custom.updater.release.InstallTarget
 import custom.updater.release.ReleaseTag
 import custom.updater.release.SystemBuild
 import java.time.Instant
@@ -18,10 +19,17 @@ sealed interface RunningRelease {
     data class Published(val tag: ReleaseTag) : RunningRelease
 }
 
-data class RunningFacts(val builtAt: Instant, val release: RunningRelease)
+data class RunningFacts(
+    val builtAt: Instant,
+    val fingerprint: String,
+    val slotSuffix: String?,
+    val release: RunningRelease,
+)
 
 fun readRunningFacts(check: CheckState, system: SystemBuild): RunningFacts = RunningFacts(
     builtAt = system.builtAt,
+    fingerprint = system.fingerprint,
+    slotSuffix = system.slotSuffix,
     release = check.report?.let { report -> report.runningTag?.let(RunningRelease::Published) ?: RunningRelease.Unpublished }
         ?: RunningRelease.NotCheckedYet,
 )
@@ -52,13 +60,36 @@ fun judgeAttempt(attempt: InstallAttempt?, running: RunningFacts, engineStatus: 
     running.builtAt == attempt.from.builtAt -> when {
         attempt.appliedAt == null -> AttemptOutcome.NotApplied(attempt)
         engineStatus == EngineStatus.UPDATED_NEED_REBOOT -> AttemptOutcome.ReadyToRestart(attempt)
-        engineStatus?.holdsNoUpdate == true -> AttemptOutcome.RolledBack(attempt)
+        engineStatus?.holdsNoUpdate == true ->
+            if (sameBuildLocalReinstallSucceeded(attempt, running)) {
+                AttemptOutcome.Installed(attempt)
+            } else {
+                AttemptOutcome.RolledBack(attempt)
+            }
         else -> AttemptOutcome.Undetermined(attempt, MissingFact.ENGINE_STATUS)
     }
-    else -> when (val release = running.release) {
-        RunningRelease.NotCheckedYet -> AttemptOutcome.Undetermined(attempt, MissingFact.RUNNING_RELEASE)
-        RunningRelease.Unpublished -> AttemptOutcome.OtherBuildRuns(attempt)
-        is RunningRelease.Published ->
-            if (release.tag == attempt.target.tag) AttemptOutcome.Installed(attempt) else AttemptOutcome.OtherBuildRuns(attempt)
+    else -> when (val target = attempt.target) {
+        is InstallTarget.Published -> when (val release = running.release) {
+            RunningRelease.NotCheckedYet -> AttemptOutcome.Undetermined(attempt, MissingFact.RUNNING_RELEASE)
+            RunningRelease.Unpublished -> AttemptOutcome.OtherBuildRuns(attempt)
+            is RunningRelease.Published ->
+                if (release.tag == target.release.tag) AttemptOutcome.Installed(attempt) else AttemptOutcome.OtherBuildRuns(attempt)
+        }
+        is InstallTarget.LocalPackage -> when {
+            target.postBuild != null ->
+                if (running.fingerprint == target.postBuild) AttemptOutcome.Installed(attempt) else AttemptOutcome.OtherBuildRuns(attempt)
+            target.builtAt != null ->
+                if (running.builtAt.epochSecond == target.builtAt.epochSecond) AttemptOutcome.Installed(attempt) else AttemptOutcome.OtherBuildRuns(attempt)
+            attempt.appliedAt != null -> AttemptOutcome.Installed(attempt)
+            else -> AttemptOutcome.OtherBuildRuns(attempt)
+        }
     }
+}
+
+private fun sameBuildLocalReinstallSucceeded(attempt: InstallAttempt, running: RunningFacts): Boolean {
+    val target = attempt.target as? InstallTarget.LocalPackage ?: return false
+    val fromSlot = attempt.from.slotSuffix ?: return false
+    val currentSlot = running.slotSuffix ?: return false
+    if (fromSlot == currentSlot) return false
+    return target.builtAt == null || target.builtAt.epochSecond == running.builtAt.epochSecond
 }

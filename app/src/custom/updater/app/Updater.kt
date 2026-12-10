@@ -6,6 +6,7 @@ package custom.updater.app
 import android.app.job.JobScheduler
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemProperties
@@ -19,6 +20,8 @@ import custom.updater.install.InstallEvents
 import custom.updater.install.Installer
 import custom.updater.install.MeteredNetworkWatch
 import custom.updater.install.NetworkPause
+import custom.updater.local.LocalOtaInspection
+import custom.updater.local.LocalOtaInspector
 import custom.updater.notify.UpdateNotifications
 import custom.updater.outcome.AttemptEvents
 import custom.updater.outcome.AttemptReconciler
@@ -26,7 +29,7 @@ import custom.updater.problem.UpdateProblem
 import custom.updater.record.InstallAttempt
 import custom.updater.record.InstallOrigin
 import custom.updater.record.RecordStore
-import custom.updater.release.OfferedRelease
+import custom.updater.release.InstallTarget
 import custom.updater.release.SystemBuild
 import custom.updater.schedule.AutomaticUpdates
 import custom.updater.schedule.SettingsEditor
@@ -52,12 +55,14 @@ class Updater(context: Context, val scope: CoroutineScope) {
     val notifications = UpdateNotifications(context)
     val jobs = UpdateJobs(context, context.getSystemService(JobScheduler::class.java))
     private val daemon = UpdaterDaemon(Dispatchers.IO, finder)
+    private val localInspector = LocalOtaInspector(context, system, Dispatchers.IO)
     val checker = UpdateChecker(records, daemon)
     val installer = Installer(
         scope = scope,
         records = records,
         daemon = daemon,
         engine = engine,
+        localInspector = localInspector,
         network = MeteredNetworkWatch(context.getSystemService(ConnectivityManager::class.java)),
         runningBuild = { system.named(checker.state.value.report?.runningTag) },
         events = AppInstallEvents(context),
@@ -91,18 +96,20 @@ class Updater(context: Context, val scope: CoroutineScope) {
         scope.launch { automatic.restoreInstallTonight() }
     }
 
+    suspend fun inspectLocalPackage(uri: Uri): LocalOtaInspection = localInspector.inspect(uri)
+
     private inner class AppInstallEvents(private val context: Context) : InstallEvents {
         override fun onSessionStarted() {
             notifications.clearStatus()
             UpdaterService.start(context)
         }
 
-        override fun onApplied(release: OfferedRelease, origin: InstallOrigin?) {
-            notifications.showReadyToRestart(release)
+        override fun onApplied(target: InstallTarget, origin: InstallOrigin?) {
+            notifications.showReadyToRestart(target)
             if (origin == InstallOrigin.NIGHT) scope.launch { automatic.restartTonight() }
         }
 
-        override fun onStopped(problem: UpdateProblem) = notifications.showStopped(problem)
+        override fun onStopped(target: InstallTarget, problem: UpdateProblem) = notifications.showStopped(target, problem)
 
         override fun onPausedForNetwork(pause: NetworkPause, origin: InstallOrigin?) {
             if (origin == InstallOrigin.NIGHT) {
@@ -114,7 +121,7 @@ class Updater(context: Context, val scope: CoroutineScope) {
     }
 
     private inner class AppAttemptEvents : AttemptEvents {
-        override fun onInstalled(release: OfferedRelease) = notifications.showInstalled(release)
+        override fun onInstalled(target: InstallTarget) = notifications.showInstalled(target)
 
         override fun onRolledBack(attempt: InstallAttempt) = notifications.showRolledBack(attempt)
     }
@@ -122,6 +129,7 @@ class Updater(context: Context, val scope: CoroutineScope) {
     private companion object {
         const val RECORD_FILE_NAME = "updater_state.json"
         const val DISPLAY_VERSION_PROPERTY = "ro.custom.display.version"
+        const val SLOT_SUFFIX_PROPERTY = "ro.boot.slot_suffix"
         val BUILD_DATE_FORMAT: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyyMMdd", Locale.ROOT).withZone(ZoneOffset.UTC)
 
@@ -134,7 +142,14 @@ class Updater(context: Context, val scope: CoroutineScope) {
                 customVersion != null -> customVersion
                 else -> Build.DISPLAY
             }
-            return SystemBuild(displayName = displayName, builtAt = builtAt)
+            return SystemBuild(
+                displayName = displayName,
+                builtAt = builtAt,
+                device = Build.DEVICE,
+                fingerprint = Build.FINGERPRINT,
+                isUserBuild = Build.TYPE == "user",
+                slotSuffix = SystemProperties.get(SLOT_SUFFIX_PROPERTY, "").takeIf { it.isNotEmpty() },
+            )
         }
     }
 }

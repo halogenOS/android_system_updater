@@ -11,7 +11,7 @@ import custom.updater.engine.UpdateEngineController
 import custom.updater.record.InstallAttempt
 import custom.updater.record.RecordStore
 import custom.updater.record.UpdaterRecord
-import custom.updater.release.OfferedRelease
+import custom.updater.release.InstallTarget
 import custom.updater.release.SystemBuild
 import custom.updater.schedule.AutomaticUpdates
 import custom.updater.schedule.UpdateJobs
@@ -22,7 +22,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 interface AttemptEvents {
-    fun onInstalled(release: OfferedRelease)
+    fun onInstalled(target: InstallTarget)
 
     fun onRolledBack(attempt: InstallAttempt)
 }
@@ -65,7 +65,7 @@ class AttemptReconciler(
                 if (changeAttempt(outcome.attempt) { null }) events.onInstalled(outcome.attempt.target)
             is AttemptOutcome.OtherBuildRuns ->
                 if (changeAttempt(outcome.attempt) { null }) {
-                    Log.i(TAG, "a build other than ${outcome.attempt.target.tag} and its start build runs, the attempt is dropped")
+                    Log.i(TAG, "a build other than ${outcome.attempt.target.displayName} and its start build runs, the attempt is dropped")
                 }
             is AttemptOutcome.RolledBack ->
                 if (!outcome.attempt.rolledBackNotified && changeAttempt(outcome.attempt) { it.copy(rolledBackNotified = true) }) {

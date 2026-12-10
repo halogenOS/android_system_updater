@@ -67,8 +67,13 @@ class UpdaterService : Service() {
         updater.installer.session
             .combine(updater.engine.state) { session, engine ->
                 session?.let {
-                    val progress = readInstallProgress(it, engine)
-                    InstallProgressShown(progress.step, progress.percent, retrying = it.retrying)
+                    val progress = readInstallProgress(it.target, it, engine)
+                    InstallProgressShown(
+                        progress.step,
+                        progress.percent,
+                        retrying = it.retrying,
+                        transfer = progress.transfer,
+                    )
                 }
             }
             .distinctUntilChanged()

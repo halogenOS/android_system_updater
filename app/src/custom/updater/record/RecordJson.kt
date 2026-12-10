@@ -5,6 +5,7 @@ package custom.updater.record
 
 import android.util.Log
 import custom.updater.release.ByteCount
+import custom.updater.release.InstallTarget
 import custom.updater.release.OfferedRelease
 import custom.updater.release.ReleaseTag
 import custom.updater.release.RunningBuild
@@ -32,6 +33,7 @@ private object AttemptKey {
     const val TARGET = "target"
     const val FROM_BUILD = "fromBuild"
     const val FROM_BUILD_TIME = "fromBuildTimeMillis"
+    const val FROM_SLOT_SUFFIX = "fromSlotSuffix"
     const val ORIGIN = "origin"
     const val STARTED_AT = "startedAtMillis"
     const val PAYLOAD_FILE_HASH = "payloadFileHashBase64"
@@ -42,12 +44,23 @@ private object AttemptKey {
 }
 
 private object TargetKey {
+    const val TARGET_KIND = "targetKind"
     const val TAG = "tag"
     const val PUBLISHED_AT = "publishedAtMillis"
     const val NOTES = "notes"
     const val SECURITY_PATCH = "securityPatch"
     const val FULL_SIZE = "fullSize"
     const val DOWNLOAD_SIZE = "downloadSize"
+    const val DISPLAY_NAME = "displayName"
+    const val DEVICE = "device"
+    const val POST_BUILD = "postBuild"
+    const val BUILT_AT = "builtAtMillis"
+    const val PAYLOAD_SIZE = "payloadSize"
+}
+
+private enum class TargetKind(val stored: String) {
+    PUBLISHED("PUBLISHED"),
+    LOCAL("LOCAL"),
 }
 
 private val UpdateChannel.stored: String
@@ -99,6 +112,7 @@ private fun encodeAttempt(attempt: InstallAttempt): JSONObject = JSONObject().ap
     put(AttemptKey.TARGET, encodeTarget(attempt.target))
     put(AttemptKey.FROM_BUILD, attempt.from.name)
     put(AttemptKey.FROM_BUILD_TIME, attempt.from.builtAt.toEpochMilli())
+    attempt.from.slotSuffix?.let { put(AttemptKey.FROM_SLOT_SUFFIX, it) }
     attempt.origin?.let { put(AttemptKey.ORIGIN, it.stored) }
     put(AttemptKey.STARTED_AT, attempt.startedAt.toEpochMilli())
     attempt.payloadFileHashBase64?.let { put(AttemptKey.PAYLOAD_FILE_HASH, it) }
@@ -108,13 +122,28 @@ private fun encodeAttempt(attempt: InstallAttempt): JSONObject = JSONObject().ap
     put(AttemptKey.SUSPENDED_IN_ENGINE, attempt.suspendedInEngine)
 }
 
-private fun encodeTarget(target: OfferedRelease): JSONObject = JSONObject().apply {
-    put(TargetKey.TAG, target.tag.text)
-    put(TargetKey.PUBLISHED_AT, target.publishedAt.toEpochMilli())
-    put(TargetKey.NOTES, target.notes)
-    target.securityPatch?.let { put(TargetKey.SECURITY_PATCH, it.toString()) }
-    put(TargetKey.FULL_SIZE, target.fullSize.bytes)
-    put(TargetKey.DOWNLOAD_SIZE, target.downloadSize.bytes)
+private fun encodeTarget(target: InstallTarget): JSONObject = JSONObject().apply {
+    when (target) {
+        is InstallTarget.Published -> {
+            val release = target.release
+            put(TargetKey.TARGET_KIND, TargetKind.PUBLISHED.stored)
+            put(TargetKey.TAG, release.tag.text)
+            put(TargetKey.PUBLISHED_AT, release.publishedAt.toEpochMilli())
+            put(TargetKey.NOTES, release.notes)
+            release.securityPatch?.let { put(TargetKey.SECURITY_PATCH, it.toString()) }
+            put(TargetKey.FULL_SIZE, release.fullSize.bytes)
+            put(TargetKey.DOWNLOAD_SIZE, release.downloadSize.bytes)
+        }
+        is InstallTarget.LocalPackage -> {
+            put(TargetKey.TARGET_KIND, TargetKind.LOCAL.stored)
+            put(TargetKey.DISPLAY_NAME, target.displayName)
+            target.device?.let { put(TargetKey.DEVICE, it) }
+            target.postBuild?.let { put(TargetKey.POST_BUILD, it) }
+            target.builtAt?.let { put(TargetKey.BUILT_AT, it.toEpochMilli()) }
+            target.securityPatch?.let { put(TargetKey.SECURITY_PATCH, it.toString()) }
+            put(TargetKey.PAYLOAD_SIZE, target.payloadSize.bytes)
+        }
+    }
 }
 
 internal fun decodeRecord(text: String): UpdaterRecord {
@@ -151,7 +180,11 @@ private fun decodeAttempt(json: JSONObject): InstallAttempt? {
     }
     return InstallAttempt(
         target = target,
-        from = RunningBuild(name = fromName, builtAt = fromBuiltAt),
+        from = RunningBuild(
+            name = fromName,
+            builtAt = fromBuiltAt,
+            slotSuffix = json.readString(AttemptKey.FROM_SLOT_SUFFIX),
+        ),
         origin = json.readStored(AttemptKey.ORIGIN, InstallOrigin.entries) { it.stored },
         startedAt = startedAt,
         payloadFileHashBase64 = json.readString(AttemptKey.PAYLOAD_FILE_HASH),
@@ -162,19 +195,44 @@ private fun decodeAttempt(json: JSONObject): InstallAttempt? {
     )
 }
 
-private fun decodeTarget(json: JSONObject): OfferedRelease? {
+private fun decodeTarget(json: JSONObject): InstallTarget? {
+    val kindText = json.readString(TargetKey.TARGET_KIND) ?: return decodePublishedTarget(json)
+    return when (TargetKind.entries.firstOrNull { it.stored == kindText }) {
+        TargetKind.PUBLISHED -> decodePublishedTarget(json)
+        TargetKind.LOCAL -> decodeLocalTarget(json)
+        null -> null
+    }
+}
+
+private fun decodePublishedTarget(json: JSONObject): InstallTarget.Published? {
     val tag = json.readString(TargetKey.TAG)?.let(ReleaseTag::parse)
     val publishedAt = json.readInstant(TargetKey.PUBLISHED_AT)
     val fullSize = json.readLong(TargetKey.FULL_SIZE)?.takeIf { it >= 0 }
     val downloadSize = json.readLong(TargetKey.DOWNLOAD_SIZE)?.takeIf { it >= 0 }
     if (tag == null || publishedAt == null || fullSize == null || downloadSize == null) return null
-    return OfferedRelease(
-        tag = tag,
-        publishedAt = publishedAt,
-        notes = json.readString(TargetKey.NOTES).orEmpty(),
+    return InstallTarget.Published(
+        OfferedRelease(
+            tag = tag,
+            publishedAt = publishedAt,
+            notes = json.readString(TargetKey.NOTES).orEmpty(),
+            securityPatch = json.readString(TargetKey.SECURITY_PATCH)?.let(::parseDate),
+            fullSize = ByteCount(fullSize),
+            downloadSize = ByteCount(downloadSize),
+        ),
+    )
+}
+
+private fun decodeLocalTarget(json: JSONObject): InstallTarget.LocalPackage? {
+    val displayName = json.readString(TargetKey.DISPLAY_NAME)?.takeIf(String::isNotBlank)
+    val payloadSize = json.readLong(TargetKey.PAYLOAD_SIZE)?.takeIf { it >= 0 }
+    if (displayName == null || payloadSize == null) return null
+    return InstallTarget.LocalPackage(
+        displayName = displayName,
+        device = json.readString(TargetKey.DEVICE),
+        postBuild = json.readString(TargetKey.POST_BUILD),
+        builtAt = json.readInstant(TargetKey.BUILT_AT),
         securityPatch = json.readString(TargetKey.SECURITY_PATCH)?.let(::parseDate),
-        fullSize = ByteCount(fullSize),
-        downloadSize = ByteCount(downloadSize),
+        payloadSize = ByteCount(payloadSize),
     )
 }
 

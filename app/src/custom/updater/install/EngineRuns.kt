@@ -8,6 +8,7 @@ import custom.updater.engine.EngineCall
 import custom.updater.engine.EngineErrorCode
 import custom.updater.engine.EngineEvent
 import custom.updater.engine.EnginePause
+import custom.updater.engine.LocalPayloadSource
 import custom.updater.engine.PayloadSource
 import custom.updater.engine.UpdateEngineController
 import custom.updater.problem.UpdateProblem
@@ -58,10 +59,19 @@ internal class EngineRuns(
 
     fun start() = engine.listen(::route)
 
-    fun apply(source: PayloadSource, inbox: SendChannel<RunEnd>): RunStart {
+    fun apply(source: PayloadSource, inbox: SendChannel<RunEnd>): RunStart =
+        startRun(inbox) { engine.apply(source) }
+
+    fun applyLocal(source: LocalPayloadSource, inbox: SendChannel<RunEnd>): RunStart =
+        startRun(inbox) { engine.applyLocal(source) }
+
+    fun resume(inbox: SendChannel<RunEnd>): RunStart =
+        startRun(inbox) { engine.resumeApplying() }
+
+    private inline fun startRun(inbox: SendChannel<RunEnd>, invoke: () -> EngineCall): RunStart {
         val id = ++lastRunId
         run = EngineRun.Applying(id, inbox)
-        return when (val call = engine.apply(source)) {
+        return when (val call = invoke()) {
             EngineCall.Accepted -> RunStart.Applying(id)
             is EngineCall.Refused -> {
                 run = EngineRun.None

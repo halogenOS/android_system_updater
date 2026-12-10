@@ -4,6 +4,7 @@
 package custom.updater.ui.screens
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import custom.updater.R
 import custom.updater.ui.MainScreen
@@ -20,7 +21,6 @@ import custom.updater.ui.theme.LocalUpdaterColors
 import custom.updater.ui.theme.UpdaterColors
 import custom.updater.ui.theme.UpdaterMotion
 import custom.updater.ui.theme.VesselTone
-import androidx.compose.ui.res.stringResource
 
 private data class CardLook(
     val tone: (UpdaterColors) -> VesselTone,
@@ -66,7 +66,13 @@ private val MainScreen.look: CardLook
     }
 
 @Composable
-fun MainPage(screen: MainScreen, model: UpdaterViewModel, openSettings: () -> Unit, onBack: () -> Unit) {
+fun MainPage(
+    screen: MainScreen,
+    model: UpdaterViewModel,
+    openSettings: () -> Unit,
+    pickLocalZip: () -> Unit,
+    onBack: () -> Unit,
+) {
     val look = screen.look
     val fill = rememberLevelFill(look.level, look.entry, look.floor, look.surface)
     UpdaterPage(
@@ -80,18 +86,18 @@ fun MainPage(screen: MainScreen, model: UpdaterViewModel, openSettings: () -> Un
                     is MainScreen.Available -> AvailableCard(screen, model)
                     is MainScreen.Installing -> InstallingCard(screen, model)
                     is MainScreen.Ready -> ReadyCard(screen, model)
-                    is MainScreen.RolledBack -> RolledBackCard(screen, model)
+                    is MainScreen.RolledBack -> RolledBackCard(screen, model, pickLocalZip)
                     is MainScreen.UpToDate -> UpToDateCard(screen, model)
                 }
             }
         },
     ) {
         when (screen) {
-            is MainScreen.Available -> AvailableItems(screen, model, openSettings)
+            is MainScreen.Available -> AvailableItems(screen, model, openSettings, pickLocalZip)
             is MainScreen.Installing -> InstallingItems(screen, openSettings)
             is MainScreen.Ready -> ReadyItems(screen, openSettings)
-            is MainScreen.RolledBack -> RolledBackItems(screen, openSettings)
-            is MainScreen.UpToDate -> UpToDateItems(screen, model, openSettings)
+            is MainScreen.RolledBack -> RolledBackItems(screen, openSettings, pickLocalZip)
+            is MainScreen.UpToDate -> UpToDateItems(screen, model, openSettings, pickLocalZip)
         }
     }
 }

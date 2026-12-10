@@ -3,19 +3,27 @@
 
 package custom.updater.ui
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import custom.updater.app.Updater
 import custom.updater.install.InstallCannotStart
 import custom.updater.install.InstallRequest
+import custom.updater.install.LocalInstallRequest
+import custom.updater.install.LocalResumeRequest
+import custom.updater.local.LocalOtaInspection
+import custom.updater.local.LocalOtaPackage
 import custom.updater.record.CheckSchedule
 import custom.updater.record.InstallAttempt
 import custom.updater.record.InstallOrigin
 import custom.updater.record.InstallSchedule
 import custom.updater.record.MobileDataPolicy
 import custom.updater.record.UpdaterRecord
+import custom.updater.release.InstallTarget
+import custom.updater.release.LocalPackageReason
 import custom.updater.release.OfferedRelease
 import custom.updater.release.UpdateChannel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -32,10 +40,16 @@ sealed interface UpdaterDialog {
     data class InstallBusy(val reason: InstallCannotStart) : UpdaterDialog
 
     data class AttemptDetails(val attempt: InstallAttempt) : UpdaterDialog
+
+    data class ConfirmLocalInstall(val target: InstallTarget.LocalPackage) : UpdaterDialog
+
+    data class LocalPackageInvalid(val reason: LocalPackageReason) : UpdaterDialog
 }
 
 class UpdaterViewModel(private val updater: Updater) : ViewModel() {
     private val mutableDialog = MutableStateFlow<UpdaterDialog?>(null)
+    private var inspectionJob: Job? = null
+    private var pendingLocalPackage: LocalOtaPackage? = null
 
     val dialog: StateFlow<UpdaterDialog?> = mutableDialog.asStateFlow()
 
@@ -83,6 +97,41 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
         }
     }
 
+    fun inspectLocalPackage(uri: Uri) {
+        inspectionJob?.cancel()
+        pendingLocalPackage = null
+        inspectionJob = viewModelScope.launch {
+            mutableDialog.value = when (val inspection = updater.inspectLocalPackage(uri)) {
+                is LocalOtaInspection.Ready -> {
+                    pendingLocalPackage = inspection.ota
+                    UpdaterDialog.ConfirmLocalInstall(inspection.ota.target)
+                }
+                is LocalOtaInspection.Invalid -> UpdaterDialog.LocalPackageInvalid(inspection.reason)
+            }
+        }
+    }
+
+    fun confirmLocalInstall() {
+        val ota = pendingLocalPackage ?: return
+        pendingLocalPackage = null
+        mutableDialog.value = when (val request = updater.installer.requestLocalInstall(ota)) {
+            LocalInstallRequest.Started -> null
+            is LocalInstallRequest.Busy -> UpdaterDialog.InstallBusy(request.reason)
+        }
+    }
+
+    fun resume(target: InstallTarget) {
+        when (target) {
+            is InstallTarget.Published -> install(target.release)
+            is InstallTarget.LocalPackage -> {
+                mutableDialog.value = when (val request = updater.installer.resumeLocalInstall(target)) {
+                    LocalResumeRequest.Started, LocalResumeRequest.NotSuspended -> null
+                    is LocalResumeRequest.Busy -> UpdaterDialog.InstallBusy(request.reason)
+                }
+            }
+        }
+    }
+
     fun pause() = updater.installer.pause()
 
     private fun readInstallerView() = InstallerView(
@@ -114,6 +163,7 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
     }
 
     fun dismissDialog() {
+        pendingLocalPackage = null
         mutableDialog.value = null
     }
 

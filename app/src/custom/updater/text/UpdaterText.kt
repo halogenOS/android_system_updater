@@ -11,17 +11,20 @@ import custom.updater.R
 import custom.updater.daemon.CheckStage
 import custom.updater.install.InstallCannotStart
 import custom.updater.install.InstallStep
+import custom.updater.install.InstallTransfer
 import custom.updater.install.NetworkPauseReason
 import custom.updater.problem.DaemonFault
 import custom.updater.problem.DaemonUnreachable
 import custom.updater.problem.HostTrouble
 import custom.updater.problem.NextStep
 import custom.updater.problem.UpdateProblem
+import custom.updater.problem.localNextStep
 import custom.updater.problem.nextStep
 import custom.updater.record.CheckSchedule
 import custom.updater.release.BuildKind
 import custom.updater.release.ByteCount
 import custom.updater.release.InvalidReason
+import custom.updater.release.LocalPackageReason
 import custom.updater.release.UpdateChannel
 import java.time.Duration
 import java.time.Instant
@@ -100,11 +103,15 @@ fun Context.formatSettingsSummary(channel: UpdateChannel, schedule: CheckSchedul
 fun Context.formatProblem(problem: UpdateProblem): String =
     getString(R.string.problem_with_next_step, formatProblemCause(problem), formatNextStep(problem.nextStep))
 
+fun Context.formatLocalProblem(problem: UpdateProblem): String =
+    getString(R.string.problem_with_next_step, formatProblemCause(problem), formatNextStep(problem.localNextStep))
+
 private fun Context.formatProblemCause(problem: UpdateProblem): String = when (problem) {
     is UpdateProblem.OfHost -> formatHostTrouble(problem.trouble, problem.report.host)
     is UpdateProblem.StoredPieceDiffers -> getString(R.string.problem_stored_piece)
     is UpdateProblem.StorageNeeded -> getString(R.string.problem_storage_needed, formatBytes(problem.missing))
     is UpdateProblem.ReleaseUnusable -> getString(problem.reason.causeRes)
+    is UpdateProblem.LocalPackageUnusable -> formatLocalPackageReason(problem.reason)
     is UpdateProblem.ReleaseNotPublished -> getString(R.string.problem_release_not_published)
     UpdateProblem.ReleaseNotOffered -> getString(R.string.problem_release_not_offered)
     is UpdateProblem.DaemonFailed -> getString(problem.fault.causeRes)
@@ -144,6 +151,24 @@ private val InvalidReason?.causeRes: Int
         null -> R.string.problem_release_unusable
     }
 
+fun Context.formatLocalPackageReason(reason: LocalPackageReason?): String = getString(
+    when (reason) {
+        LocalPackageReason.CANNOT_OPEN -> R.string.problem_local_cannot_open
+        LocalPackageReason.NOT_SEEKABLE -> R.string.problem_local_not_seekable
+        LocalPackageReason.INVALID_ARCHIVE -> R.string.problem_local_invalid_archive
+        LocalPackageReason.MISSING_PAYLOAD -> R.string.problem_local_missing_payload
+        LocalPackageReason.PAYLOAD_COMPRESSED -> R.string.problem_local_payload_compressed
+        LocalPackageReason.MISSING_PROPERTIES -> R.string.problem_local_missing_properties
+        LocalPackageReason.MISSING_METADATA -> R.string.problem_local_missing_metadata
+        LocalPackageReason.NOT_AB_PACKAGE -> R.string.problem_local_not_ab_package
+        LocalPackageReason.DEVICE_DIFFERS -> R.string.problem_local_device_differs
+        LocalPackageReason.BUILD_DIFFERS -> R.string.problem_local_build_differs
+        LocalPackageReason.OLDER_THAN_RUNNING -> R.string.problem_local_older_than_running
+        LocalPackageReason.PACKAGE_CHANGED -> R.string.problem_local_package_changed
+        null -> R.string.problem_local_unusable
+    },
+)
+
 private val DaemonFault?.causeRes: Int
     get() = when (this) {
         DaemonFault.NO_RELEASE_REPOSITORY -> R.string.problem_daemon_no_release_repository
@@ -182,6 +207,8 @@ private fun Context.formatNextStep(step: NextStep): String = when (step) {
     NextStep.RestartPhone -> getString(R.string.next_step_restart_phone)
     NextStep.ReportProblem -> getString(R.string.next_step_report_problem)
     NextStep.ResumeInstall -> getString(R.string.next_step_resume_install)
+    NextStep.ChooseAnotherFile -> getString(R.string.next_step_choose_another_file)
+    NextStep.ReselectLocalFile -> getString(R.string.next_step_reselect_local_file)
 }
 
 fun Context.formatCheckStage(stage: CheckStage): String = when (stage) {
@@ -208,9 +235,12 @@ fun Context.formatNetworkPause(reason: NetworkPauseReason): String = getString(
     },
 )
 
-fun InstallStep.labelRes(finished: Boolean): Int = when (this) {
+fun InstallStep.labelRes(finished: Boolean, transfer: InstallTransfer): Int = when (this) {
     InstallStep.CHECKING -> if (finished) R.string.step_checked else R.string.step_checking
-    InstallStep.WRITING -> R.string.step_writing
+    InstallStep.WRITING -> when (transfer) {
+        InstallTransfer.STREAMED -> R.string.step_writing
+        InstallTransfer.LOCAL -> R.string.step_installing_local
+    }
     InstallStep.VERIFYING -> R.string.step_verifying
     InstallStep.FINISHING -> R.string.step_finishing
 }

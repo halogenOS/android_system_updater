@@ -21,6 +21,7 @@ import custom.updater.record.CheckSchedule
 import custom.updater.record.InstallAttempt
 import custom.updater.record.UpdaterRecord
 import custom.updater.release.BuildKind
+import custom.updater.release.InstallTarget
 import custom.updater.release.OfferedRelease
 import custom.updater.release.PublishedRelease
 import custom.updater.release.RunningBuild
@@ -42,13 +43,13 @@ sealed interface MainScreen {
         override val facts: PageFacts,
         val release: OfferedRelease,
         val installsTonight: Boolean,
-        val stop: UpdateProblem?,
+        val stop: InstallStop?,
         val networkPause: NetworkPauseReason?,
     ) : MainScreen
 
     data class Installing(
         override val facts: PageFacts,
-        val release: OfferedRelease,
+        val target: InstallTarget,
         val progress: InstallProgress,
         val download: DownloadProgress?,
         val paused: Boolean,
@@ -72,6 +73,7 @@ sealed interface MainScreen {
         /** The stage of the check that runs, or null while none runs. */
         val stage: CheckStage?,
         val problem: UpdateProblem?,
+        val stop: InstallStop?,
     ) : MainScreen {
         val checking: Boolean
             get() = stage != null
@@ -103,31 +105,48 @@ fun deriveMainScreen(
     val status = engine?.status
     val outcome = judgeAttempt(record.attempt, readRunningFacts(check, system), status)
     val attemptInEngine = (outcome as? AttemptOutcome.NotApplied)?.attempt?.takeIf { status?.runsPayload == true }
-    val installingRelease = session?.release ?: attemptInEngine?.target
+    val installingTarget = session?.target ?: attemptInEngine?.target
+    val persistedLocalStop = record.attempt?.let { attempt ->
+        if (attempt.target !is InstallTarget.LocalPackage || attempt.appliedAt != null) return@let null
+        when {
+            !attempt.suspendedInEngine && attempt.lastProblem != null ->
+                InstallStop(attempt.target, attempt.lastProblem)
+            attempt.suspendedInEngine && status?.holdsNoUpdate == true ->
+                InstallStop(attempt.target, attempt.lastProblem ?: UpdateProblem.EngineStopped)
+            else -> null
+        }
+    }
+    val localStop = installer.lastStop?.takeIf { it.target is InstallTarget.LocalPackage } ?: persistedLocalStop
     return when {
         outcome is AttemptOutcome.ReadyToRestart -> MainScreen.Ready(facts, outcome.attempt, record.scheduledNightRestart)
-        installingRelease != null -> {
+        installingTarget != null -> {
             val paused = session == null && attemptInEngine?.suspendedInEngine == true
+            val publishedTag = installingTarget.publishedTag
             MainScreen.Installing(
                 facts = facts,
-                release = installingRelease,
-                progress = readInstallProgress(session, engine),
+                target = installingTarget,
+                progress = readInstallProgress(installingTarget, session, engine),
                 download = session?.download,
                 paused = paused,
                 pauseReason = installer.lastNetworkPause
-                    ?.takeIf { paused && it.release.tag == installingRelease.tag }
+                    ?.takeIf { paused && publishedTag != null && it.release.tag == publishedTag }
                     ?.reason,
                 retrying = session?.retrying == true,
             )
         }
         outcome is AttemptOutcome.RolledBack -> MainScreen.RolledBack(facts, outcome.attempt)
-        report?.offered != null -> MainScreen.Available(
-            facts = facts,
-            release = report.offered,
-            installsTonight = record.scheduledNightInstallTag == report.offered.tag,
-            stop = installer.lastStop?.takeIf { it.release.tag == report.offered.tag }?.problem,
-            networkPause = installer.lastNetworkPause?.takeIf { it.release.tag == report.offered.tag }?.reason,
-        )
+        report?.offered != null -> {
+            val shownStop = installer.lastStop?.takeIf {
+                it.target.matchesRelease(report.offered.tag) || it.target is InstallTarget.LocalPackage
+            } ?: persistedLocalStop
+            MainScreen.Available(
+                facts = facts,
+                release = report.offered,
+                installsTonight = record.scheduledNightInstallTag == report.offered.tag,
+                stop = shownStop,
+                networkPause = installer.lastNetworkPause?.takeIf { it.release.tag == report.offered.tag }?.reason,
+            )
+        }
         else -> MainScreen.UpToDate(
             facts = facts,
             checked = report != null,
@@ -135,6 +154,7 @@ fun deriveMainScreen(
             lastCheckedAt = record.lastCheckedAt,
             stage = check.stage,
             problem = check.failure?.takeIf { it.channel == record.channel }?.problem,
+            stop = localStop,
         )
     }
 }

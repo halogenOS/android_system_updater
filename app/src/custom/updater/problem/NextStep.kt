@@ -45,6 +45,10 @@ sealed interface NextStep {
     data object ReportProblem : NextStep
 
     data object ResumeInstall : NextStep
+
+    data object ChooseAnotherFile : NextStep
+
+    data object ReselectLocalFile : NextStep
 }
 
 val UpdateProblem.nextStep: NextStep
@@ -53,6 +57,7 @@ val UpdateProblem.nextStep: NextStep
         is UpdateProblem.StoredPieceDiffers -> NextStep.TryAgain
         is UpdateProblem.StorageNeeded -> NextStep.FreeStorage
         is UpdateProblem.ReleaseUnusable -> reason.nextStep
+        is UpdateProblem.LocalPackageUnusable -> NextStep.ChooseAnotherFile
         is UpdateProblem.ReleaseNotPublished -> NextStep.CheckAgain
         UpdateProblem.ReleaseNotOffered -> NextStep.CheckAgain
         is UpdateProblem.DaemonFailed -> fault?.nextStep ?: NextStep.ReportProblem
@@ -61,6 +66,13 @@ val UpdateProblem.nextStep: NextStep
         is UpdateProblem.EngineRefused -> NextStep.TryAgain
         UpdateProblem.EngineStopped -> NextStep.ResumeInstall
         UpdateProblem.AppFailed -> NextStep.ReportProblem
+    }
+
+val UpdateProblem.localNextStep: NextStep
+    get() = when (this) {
+        is UpdateProblem.LocalPackageUnusable, is UpdateProblem.EngineFailed -> NextStep.ChooseAnotherFile
+        UpdateProblem.EngineStopped, is UpdateProblem.EngineRefused -> NextStep.ReselectLocalFile
+        else -> nextStep
     }
 
 /** The step for [trouble] of a host. A problem that is [temporary] never asks for a report, so it fits a retry. */

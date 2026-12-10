@@ -48,6 +48,7 @@
     <string name="step_checking">Checking</string>
     <string name="step_checked">Checked</string>
     <string name="step_writing">Downloading and installing</string>
+    <string name="step_installing_local">Installing</string>
     <string name="step_verifying">Verifying</string>
     <string name="step_finishing">Finishing up</string>
     <string name="action_pause">Pause</string>
@@ -133,6 +134,32 @@
     <string name="busy_previous_update_finishing">Finishing up the previous update. Try again in a moment.</string>
     <string name="busy_engine_not_connected">System update service isn\'t ready yet. Try again in a moment.</string>
 
+    <string name="local_install_title">Install local update</string>
+    <string name="local_install_summary">Select an update ZIP from storage</string>
+    <string name="local_confirm_title">Install local update?</string>
+    <string name="local_confirm_package">Package</string>
+    <string name="local_confirm_device">Device</string>
+    <string name="local_confirm_build">Build</string>
+    <string name="local_confirm_built">Build date</string>
+    <string name="local_confirm_size">Update size</string>
+    <string name="action_install">Install</string>
+    <string name="action_choose_another_file">Choose another file</string>
+    <string name="action_select_file">Select file</string>
+    <string name="local_package_invalid_title">Can\'t install this file</string>
+    <string name="problem_local_cannot_open">Could not open the selected file.</string>
+    <string name="problem_local_not_seekable">This file cannot be read directly from its location. Download it to device storage first.</string>
+    <string name="problem_local_invalid_archive">This file is not a valid update package.</string>
+    <string name="problem_local_missing_payload">This ZIP file does not contain an update payload.</string>
+    <string name="problem_local_payload_compressed">The update payload inside this ZIP is compressed and cannot be installed directly.</string>
+    <string name="problem_local_missing_properties">This ZIP file is missing required update metadata.</string>
+    <string name="problem_local_missing_metadata">This ZIP file is missing Android update metadata.</string>
+    <string name="problem_local_not_ab_package">This package is not an A/B system update.</string>
+    <string name="problem_local_device_differs">This update package is for a different device.</string>
+    <string name="problem_local_build_differs">This incremental update requires a different base build.</string>
+    <string name="problem_local_older_than_running">This update package is older than the currently installed build.</string>
+    <string name="problem_local_package_changed">The selected file changed before installation started.</string>
+    <string name="problem_local_unusable">This local update package cannot be installed.</string>
+
     <string name="problem_with_next_step"><xliff:g id="cause" example="Could not connect to api.github.com.">%1$s</xliff:g> <xliff:g id="next_step" example="Check your internet connection and try again.">%2$s</xliff:g></string>
     <string name="problem_host_rate_limited"><xliff:g id="host" example="api.github.com">%1$s</xliff:g> is temporarily rate-limiting requests.</string>
     <string name="problem_host_not_found">Update files were not found on <xliff:g id="host" example="api.github.com">%1$s</xliff:g>.</string>
@@ -196,6 +223,8 @@
     <string name="next_step_restart_phone">Restart your device and try again.</string>
     <string name="next_step_report_problem">Details were written to the system log. Include a bug report if this keeps happening.</string>
     <string name="next_step_resume_install">Try again to resume where it stopped.</string>
+    <string name="next_step_choose_another_file">Choose another update file.</string>
+    <string name="next_step_reselect_local_file">Select the update file again to try again.</string>
 
     <string name="check_stage_connecting">Connecting to update service…</string>
     <string name="check_stage_listing_releases">Fetching release list from <xliff:g id="host" example="api.github.com">%2$s</xliff:g> (page <xliff:g id="page" example="1">%1$d</xliff:g>)…</string>

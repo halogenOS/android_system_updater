@@ -6,6 +6,7 @@ package custom.updater.problem
 import custom.updater.engine.EngineErrorCode
 import custom.updater.release.ByteCount
 import custom.updater.release.InvalidReason
+import custom.updater.release.LocalPackageReason
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URISyntaxException
@@ -176,6 +177,8 @@ sealed interface UpdateProblem {
 
     data class ReleaseUnusable(val reason: InvalidReason?) : UpdateProblem
 
+    data class LocalPackageUnusable(val reason: LocalPackageReason?) : UpdateProblem
+
     data class ReleaseNotPublished(val tag: String) : UpdateProblem
 
     data object ReleaseNotOffered : UpdateProblem
@@ -202,6 +205,7 @@ val UpdateProblem.isTemporary: Boolean
         is UpdateProblem.StoredPieceDiffers -> true
         is UpdateProblem.StorageNeeded -> false
         is UpdateProblem.ReleaseUnusable -> false
+        is UpdateProblem.LocalPackageUnusable -> false
         is UpdateProblem.ReleaseNotPublished -> false
         UpdateProblem.ReleaseNotOffered -> false
         is UpdateProblem.DaemonFailed -> fault?.isTemporary == true
@@ -220,6 +224,7 @@ val UpdateProblem.technicalSummary: String
         is UpdateProblem.StoredPieceDiffers -> "stored piece differs: $sha256Hex"
         is UpdateProblem.StorageNeeded -> "storage full: ${missing.bytes} bytes missing"
         is UpdateProblem.ReleaseUnusable -> "release unusable: ${reason ?: "unknown reason"}"
+        is UpdateProblem.LocalPackageUnusable -> "local package unusable: ${reason ?: "unknown reason"}"
         is UpdateProblem.ReleaseNotPublished -> "release not published: $tag"
         UpdateProblem.ReleaseNotOffered -> "release not offered"
         is UpdateProblem.DaemonFailed -> "updaterd fault: ${fault ?: "unknown fault"}"

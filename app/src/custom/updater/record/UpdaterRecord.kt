@@ -4,7 +4,7 @@
 package custom.updater.record
 
 import custom.updater.problem.UpdateProblem
-import custom.updater.release.OfferedRelease
+import custom.updater.release.InstallTarget
 import custom.updater.release.ReleaseTag
 import custom.updater.release.RunningBuild
 import custom.updater.release.UpdateChannel
@@ -35,7 +35,7 @@ enum class InstallOrigin {
 }
 
 data class InstallAttempt(
-    val target: OfferedRelease,
+    val target: InstallTarget,
     val from: RunningBuild,
     val origin: InstallOrigin?,
     val startedAt: Instant,

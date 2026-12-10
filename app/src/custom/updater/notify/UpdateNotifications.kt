@@ -11,15 +11,23 @@ import android.content.Context
 import android.content.Intent
 import custom.updater.R
 import custom.updater.install.InstallStep
+import custom.updater.install.InstallTransfer
 import custom.updater.install.NetworkPauseReason
 import custom.updater.problem.UpdateProblem
 import custom.updater.record.InstallAttempt
+import custom.updater.release.InstallTarget
 import custom.updater.release.OfferedRelease
+import custom.updater.text.formatLocalProblem
 import custom.updater.text.formatProblem
 import custom.updater.text.labelRes
 import custom.updater.ui.UpdaterActivity
 
-data class InstallProgressShown(val step: InstallStep, val percent: Int, val retrying: Boolean)
+data class InstallProgressShown(
+    val step: InstallStep,
+    val percent: Int,
+    val retrying: Boolean,
+    val transfer: InstallTransfer,
+)
 
 class UpdateNotifications(private val context: Context) {
     private enum class NotificationChannelKind(val id: String, val nameRes: Int, val importance: Int) {
@@ -63,14 +71,14 @@ class UpdateNotifications(private val context: Context) {
         ),
     )
 
-    fun showReadyToRestart(release: OfferedRelease) = showStatus(
+    fun showReadyToRestart(target: InstallTarget) = showStatus(
         title = context.getString(R.string.state_ready),
-        text = context.getString(R.string.notification_ready_text, release.tag.text),
+        text = context.getString(R.string.notification_ready_text, target.displayName),
     )
 
-    fun showInstalled(release: OfferedRelease) = showStatus(
+    fun showInstalled(target: InstallTarget) = showStatus(
         title = context.getString(R.string.notification_installed),
-        text = context.getString(R.string.notification_installed_text, release.tag.text),
+        text = context.getString(R.string.notification_installed_text, target.displayName),
     )
 
     fun showRolledBack(attempt: InstallAttempt) = showStatus(
@@ -88,9 +96,12 @@ class UpdateNotifications(private val context: Context) {
         ),
     )
 
-    fun showStopped(problem: UpdateProblem) = showStatus(
+    fun showStopped(target: InstallTarget, problem: UpdateProblem) = showStatus(
         title = context.getString(R.string.install_stopped),
-        text = context.formatProblem(problem),
+        text = when (target) {
+            is InstallTarget.Published -> context.formatProblem(problem)
+            is InstallTarget.LocalPackage -> context.formatLocalProblem(problem)
+        },
     )
 
     fun clearStatus() = manager.cancel(Shown.STATUS.id)
@@ -111,7 +122,7 @@ class UpdateNotifications(private val context: Context) {
     private fun describeProgress(shown: InstallProgressShown): String? = when {
         shown.retrying -> context.getString(R.string.retrying)
         shown.step == InstallStep.CHECKING -> null
-        else -> context.getString(shown.step.labelRes(finished = false))
+        else -> context.getString(shown.step.labelRes(finished = false, transfer = shown.transfer))
     }
 
     private fun builder(channel: NotificationChannelKind): Notification.Builder =

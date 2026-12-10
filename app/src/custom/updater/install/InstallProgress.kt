@@ -5,6 +5,7 @@ package custom.updater.install
 
 import custom.updater.engine.EngineState
 import custom.updater.engine.EngineStatus
+import custom.updater.release.InstallTarget
 
 enum class InstallStep {
     CHECKING,
@@ -13,7 +14,16 @@ enum class InstallStep {
     FINISHING,
 }
 
-data class InstallProgress(val step: InstallStep, val level: Float) {
+enum class InstallTransfer {
+    STREAMED,
+    LOCAL,
+}
+
+data class InstallProgress(
+    val step: InstallStep,
+    val level: Float,
+    val transfer: InstallTransfer,
+) {
     val percent: Int
         get() = (level * PERCENT_MAX).toInt()
 
@@ -22,15 +32,19 @@ data class InstallProgress(val step: InstallStep, val level: Float) {
     }
 }
 
-fun readInstallProgress(session: PayloadSession?, engine: EngineState?): InstallProgress {
-    if (session?.writing == false || engine == null) return InstallProgress(InstallStep.CHECKING, level = 0f)
+fun readInstallProgress(target: InstallTarget, session: PayloadSession?, engine: EngineState?): InstallProgress {
+    val transfer = when (target) {
+        is InstallTarget.Published -> InstallTransfer.STREAMED
+        is InstallTarget.LocalPackage -> InstallTransfer.LOCAL
+    }
+    if (session?.writing == false || engine == null) return InstallProgress(InstallStep.CHECKING, level = 0f, transfer = transfer)
     val step = engine.status.installStep
     val level = when (step) {
         InstallStep.CHECKING -> 0f
         InstallStep.WRITING -> if (engine.status == EngineStatus.DOWNLOADING) engine.progress.coerceIn(0f, 1f) else 0f
         InstallStep.VERIFYING, InstallStep.FINISHING -> 1f
     }
-    return InstallProgress(step, level)
+    return InstallProgress(step, level, transfer)
 }
 
 private val EngineStatus.installStep: InstallStep

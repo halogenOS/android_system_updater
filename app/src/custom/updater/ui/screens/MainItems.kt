@@ -8,7 +8,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import custom.updater.R
+import custom.updater.install.InstallStop
+import custom.updater.problem.NextStep
 import custom.updater.problem.isTemporary
+import custom.updater.problem.localNextStep
+import custom.updater.release.InstallTarget
+import custom.updater.release.OfferedRelease
+import custom.updater.text.formatLocalProblem
 import custom.updater.text.formatProblem
 import custom.updater.text.formatSettingsSummary
 import custom.updater.ui.MainScreen
@@ -36,23 +42,56 @@ private fun settingsRow(facts: PageFacts, openSettings: () -> Unit) = GroupRow.L
 )
 
 @Composable
-fun AvailableItems(screen: MainScreen.Available, model: UpdaterViewModel, openSettings: () -> Unit) {
-    if (screen.stop != null) {
-        ProblemCard(
-            title = stringResource(R.string.install_stopped),
-            message = LocalContext.current.formatProblem(screen.stop),
-            action = (stringResource(R.string.action_try_again) to { model.install(screen.release) })
-                .takeIf { screen.stop.isTemporary },
-        )
+private fun localInstallRow(pickLocalZip: () -> Unit) = GroupRow.Link(
+    icon = UpdaterIcon.DOWNLOAD,
+    title = stringResource(R.string.local_install_title),
+    summary = stringResource(R.string.local_install_summary),
+    onClick = pickLocalZip,
+)
+
+@Composable
+private fun StoppedInstallCard(
+    stop: InstallStop,
+    onRetryPublished: (OfferedRelease) -> Unit,
+    pickLocalZip: () -> Unit,
+) {
+    val context = LocalContext.current
+    val (message, action) = when (val target = stop.target) {
+        is InstallTarget.Published -> context.formatProblem(stop.problem) to
+            (stringResource(R.string.action_try_again) to { onRetryPublished(target.release) })
+                .takeIf { stop.problem.isTemporary }
+        is InstallTarget.LocalPackage -> {
+            val localAction = when (stop.problem.localNextStep) {
+                NextStep.ChooseAnotherFile -> stringResource(R.string.action_choose_another_file) to pickLocalZip
+                NextStep.ReselectLocalFile -> stringResource(R.string.action_select_file) to pickLocalZip
+                else -> null
+            }
+            context.formatLocalProblem(stop.problem) to localAction
+        }
     }
+    ProblemCard(
+        title = stringResource(R.string.install_stopped),
+        message = message,
+        action = action,
+    )
+}
+
+@Composable
+fun AvailableItems(
+    screen: MainScreen.Available,
+    model: UpdaterViewModel,
+    openSettings: () -> Unit,
+    pickLocalZip: () -> Unit,
+) {
+    screen.stop?.let { StoppedInstallCard(it, model::install, pickLocalZip) }
     NotesCard(stringResource(R.string.notes_title), screen.release.notes)
-    RowGroup(listOf(thisPhoneRow(screen.facts), settingsRow(screen.facts, openSettings)))
+    RowGroup(listOf(thisPhoneRow(screen.facts), localInstallRow(pickLocalZip), settingsRow(screen.facts, openSettings)))
 }
 
 @Composable
 fun InstallingItems(screen: MainScreen.Installing, openSettings: () -> Unit) {
     PageLine(UpdaterIcon.PHONE, stringResource(R.string.use_phone_meanwhile))
-    NotesCard(stringResource(R.string.notes_title), screen.release.notes)
+    screen.target.notes?.let { NotesCard(stringResource(R.string.notes_title), it) }
     RowGroup(listOf(thisPhoneRow(screen.facts), settingsRow(screen.facts, openSettings)))
 }
 
@@ -68,19 +107,25 @@ fun ReadyItems(screen: MainScreen.Ready, openSettings: () -> Unit) {
             GroupRow.Statement(UpdaterIcon.APPS, AnnotatedString(stringResource(R.string.keep_data))),
         ),
     )
-    NotesCard(stringResource(R.string.notes_title), screen.attempt.target.notes)
+    screen.attempt.target.notes?.let { NotesCard(stringResource(R.string.notes_title), it) }
     RowGroup(listOf(settingsRow(screen.facts, openSettings)))
 }
 
 @Composable
-fun RolledBackItems(screen: MainScreen.RolledBack, openSettings: () -> Unit) {
-    NotesCard(stringResource(R.string.notes_title), screen.attempt.target.notes)
-    RowGroup(listOf(settingsRow(screen.facts, openSettings)))
+fun RolledBackItems(screen: MainScreen.RolledBack, openSettings: () -> Unit, pickLocalZip: () -> Unit) {
+    screen.attempt.target.notes?.let { NotesCard(stringResource(R.string.notes_title), it) }
+    RowGroup(listOf(localInstallRow(pickLocalZip), settingsRow(screen.facts, openSettings)))
 }
 
 @Composable
-fun UpToDateItems(screen: MainScreen.UpToDate, model: UpdaterViewModel, openSettings: () -> Unit) {
+fun UpToDateItems(
+    screen: MainScreen.UpToDate,
+    model: UpdaterViewModel,
+    openSettings: () -> Unit,
+    pickLocalZip: () -> Unit,
+) {
     val context = LocalContext.current
+    screen.stop?.let { StoppedInstallCard(it, model::install, pickLocalZip) }
     if (screen.problem != null) {
         ProblemCard(
             title = stringResource(R.string.check_failed),
@@ -99,6 +144,7 @@ fun UpToDateItems(screen: MainScreen.UpToDate, model: UpdaterViewModel, openSett
                     chip = context.standingChip(it),
                 )
             },
+            localInstallRow(pickLocalZip),
             settingsRow(screen.facts, openSettings),
         ),
     )

@@ -12,6 +12,7 @@ import custom.updater.problem.HostReport
 import custom.updater.problem.UpdateProblem
 import custom.updater.release.ByteCount
 import custom.updater.release.InvalidReason
+import custom.updater.release.LocalPackageReason
 import org.json.JSONObject
 
 private object ProblemKey {
@@ -37,6 +38,7 @@ private enum class ProblemKind(val stored: String) {
     STORED_PIECE_DIFFERS("STORED_PIECE_DIFFERS"),
     STORAGE_NEEDED("STORAGE_NEEDED"),
     RELEASE_UNUSABLE("RELEASE_UNUSABLE"),
+    LOCAL_PACKAGE_UNUSABLE("LOCAL_PACKAGE_UNUSABLE"),
     RELEASE_NOT_PUBLISHED("RELEASE_NOT_PUBLISHED"),
     RELEASE_NOT_OFFERED("RELEASE_NOT_OFFERED"),
     DAEMON_FAILED("DAEMON_FAILED"),
@@ -77,6 +79,22 @@ private val InvalidReason.stored: String
         InvalidReason.STOCK_FIRMWARE_UNREADABLE -> "STOCK_FIRMWARE_UNREADABLE"
     }
 
+private val LocalPackageReason.stored: String
+    get() = when (this) {
+        LocalPackageReason.CANNOT_OPEN -> "CANNOT_OPEN"
+        LocalPackageReason.NOT_SEEKABLE -> "NOT_SEEKABLE"
+        LocalPackageReason.INVALID_ARCHIVE -> "INVALID_ARCHIVE"
+        LocalPackageReason.MISSING_PAYLOAD -> "MISSING_PAYLOAD"
+        LocalPackageReason.PAYLOAD_COMPRESSED -> "PAYLOAD_COMPRESSED"
+        LocalPackageReason.MISSING_PROPERTIES -> "MISSING_PROPERTIES"
+        LocalPackageReason.MISSING_METADATA -> "MISSING_METADATA"
+        LocalPackageReason.NOT_AB_PACKAGE -> "NOT_AB_PACKAGE"
+        LocalPackageReason.DEVICE_DIFFERS -> "DEVICE_DIFFERS"
+        LocalPackageReason.BUILD_DIFFERS -> "BUILD_DIFFERS"
+        LocalPackageReason.OLDER_THAN_RUNNING -> "OLDER_THAN_RUNNING"
+        LocalPackageReason.PACKAGE_CHANGED -> "PACKAGE_CHANGED"
+    }
+
 private val DaemonFault.stored: String
     get() = when (this) {
         DaemonFault.NO_RELEASE_REPOSITORY -> "NO_RELEASE_REPOSITORY"
@@ -109,6 +127,8 @@ internal fun encodeProblem(problem: UpdateProblem): JSONObject = JSONObject().ap
         is UpdateProblem.StoredPieceDiffers -> kind(ProblemKind.STORED_PIECE_DIFFERS).put(ProblemKey.SHA256, problem.sha256Hex)
         is UpdateProblem.StorageNeeded -> kind(ProblemKind.STORAGE_NEEDED).put(ProblemKey.MISSING, problem.missing.bytes)
         is UpdateProblem.ReleaseUnusable -> kind(ProblemKind.RELEASE_UNUSABLE).putOpt(ProblemKey.REASON, problem.reason?.stored)
+        is UpdateProblem.LocalPackageUnusable ->
+            kind(ProblemKind.LOCAL_PACKAGE_UNUSABLE).putOpt(ProblemKey.REASON, problem.reason?.stored)
         is UpdateProblem.ReleaseNotPublished -> kind(ProblemKind.RELEASE_NOT_PUBLISHED).put(ProblemKey.TAG, problem.tag)
         UpdateProblem.ReleaseNotOffered -> kind(ProblemKind.RELEASE_NOT_OFFERED)
         is UpdateProblem.DaemonFailed -> kind(ProblemKind.DAEMON_FAILED).putOpt(ProblemKey.FAULT, problem.fault?.stored)
@@ -153,6 +173,8 @@ internal fun decodeProblem(json: JSONObject): UpdateProblem? =
             json.readLong(ProblemKey.MISSING)?.takeIf { it >= 0 }?.let { UpdateProblem.StorageNeeded(ByteCount(it)) }
         ProblemKind.RELEASE_UNUSABLE ->
             UpdateProblem.ReleaseUnusable(json.readStored(ProblemKey.REASON, InvalidReason.entries) { it.stored })
+        ProblemKind.LOCAL_PACKAGE_UNUSABLE ->
+            UpdateProblem.LocalPackageUnusable(json.readStored(ProblemKey.REASON, LocalPackageReason.entries) { it.stored })
         ProblemKind.RELEASE_NOT_PUBLISHED -> json.readString(ProblemKey.TAG)?.let(UpdateProblem::ReleaseNotPublished)
         ProblemKind.RELEASE_NOT_OFFERED -> UpdateProblem.ReleaseNotOffered
         ProblemKind.DAEMON_FAILED ->

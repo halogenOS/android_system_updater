@@ -15,8 +15,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import custom.updater.R
 import custom.updater.record.InstallAttempt
+import custom.updater.release.InstallTarget
 import custom.updater.text.formatBytes
 import custom.updater.text.formatCannotStart
+import custom.updater.text.formatDate
+import custom.updater.text.formatLocalPackageReason
+import custom.updater.text.formatLocalProblem
 import custom.updater.text.formatMoment
 import custom.updater.text.formatProblem
 import custom.updater.ui.UpdaterDialog
@@ -52,6 +56,18 @@ fun UpdaterDialogContent(dialog: UpdaterDialog, model: UpdaterViewModel, openSet
             onDismiss = model::dismissDialog,
         )
         is UpdaterDialog.AttemptDetails -> AttemptDetailsDialog(dialog.attempt, model::dismissDialog)
+        is UpdaterDialog.ConfirmLocalInstall -> ConfirmLocalInstallDialog(
+            target = dialog.target,
+            onInstall = model::confirmLocalInstall,
+            onDismiss = model::dismissDialog,
+        )
+        is UpdaterDialog.LocalPackageInvalid -> UpdaterAlert(
+            title = stringResource(R.string.local_package_invalid_title),
+            text = LocalContext.current.formatLocalPackageReason(dialog.reason),
+            confirm = stringResource(R.string.action_ok) to model::dismissDialog,
+            dismiss = null,
+            onDismiss = model::dismissDialog,
+        )
     }
 }
 
@@ -82,20 +98,60 @@ private fun UpdaterAlert(
 
 @Composable
 private fun AttemptDetailsDialog(attempt: InstallAttempt, onDismiss: () -> Unit) {
-    val colors = LocalUpdaterColors.current
     val context = LocalContext.current
-    val details = listOf(
-        stringResource(R.string.details_new_build) to attempt.target.tag.text,
-        stringResource(R.string.details_previous_build) to attempt.from.name,
-        stringResource(R.string.details_install_started) to context.formatMoment(attempt.startedAt),
-        stringResource(R.string.details_last_error) to
-            (attempt.lastProblem?.let(context::formatProblem) ?: stringResource(R.string.details_no_error)),
+    val lastError = attempt.lastProblem?.let { problem ->
+        when (attempt.target) {
+            is InstallTarget.Published -> context.formatProblem(problem)
+            is InstallTarget.LocalPackage -> context.formatLocalProblem(problem)
+        }
+    } ?: stringResource(R.string.details_no_error)
+    LabeledDetailsDialog(
+        title = stringResource(R.string.details_title),
+        details = listOf(
+            stringResource(R.string.details_new_build) to attempt.target.displayName,
+            stringResource(R.string.details_previous_build) to attempt.from.name,
+            stringResource(R.string.details_install_started) to context.formatMoment(attempt.startedAt),
+            stringResource(R.string.details_last_error) to lastError,
+        ),
+        confirm = stringResource(R.string.action_close) to onDismiss,
+        dismiss = null,
+        onDismiss = onDismiss,
     )
+}
+
+@Composable
+private fun ConfirmLocalInstallDialog(target: InstallTarget.LocalPackage, onInstall: () -> Unit, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    LabeledDetailsDialog(
+        title = stringResource(R.string.local_confirm_title),
+        details = listOfNotNull(
+            stringResource(R.string.local_confirm_package) to target.displayName,
+            target.device?.let { stringResource(R.string.local_confirm_device) to it },
+            target.postBuild?.takeIf { it != target.displayName }?.let { stringResource(R.string.local_confirm_build) to it },
+            target.builtAt?.let { stringResource(R.string.local_confirm_built) to formatDate(it) },
+            target.securityPatch?.let { stringResource(R.string.fact_security_patch) to formatDate(it) },
+            stringResource(R.string.local_confirm_size) to context.formatBytes(target.payloadSize),
+        ),
+        confirm = stringResource(R.string.action_install) to onInstall,
+        dismiss = stringResource(R.string.action_cancel) to onDismiss,
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun LabeledDetailsDialog(
+    title: String,
+    details: List<Pair<String, String>>,
+    confirm: Pair<String, () -> Unit>,
+    dismiss: Pair<String, () -> Unit>?,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalUpdaterColors.current
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.cardBackground,
         titleContentColor = colors.cardText,
-        title = { Text(stringResource(R.string.details_title), style = UpdaterType.cardTitle) },
+        title = { Text(title, style = UpdaterType.cardTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 details.forEach { (label, value) ->
@@ -107,9 +163,12 @@ private fun AttemptDetailsDialog(attempt: InstallAttempt, onDismiss: () -> Unit)
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_close), style = UpdaterType.button, color = colors.cardIcon)
+            TextButton(onClick = confirm.second) {
+                Text(confirm.first, style = UpdaterType.button, color = colors.cardIcon)
             }
+        },
+        dismissButton = dismiss?.let { (label, onClick) ->
+            { TextButton(onClick = onClick) { Text(label, style = UpdaterType.button, color = colors.cardIcon) } }
         },
     )
 }

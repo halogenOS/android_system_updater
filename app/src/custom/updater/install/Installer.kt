@@ -13,6 +13,9 @@ import custom.updater.engine.EngineErrorCode
 import custom.updater.engine.EngineStatus
 import custom.updater.engine.PayloadSource
 import custom.updater.engine.UpdateEngineController
+import custom.updater.local.LocalOtaInspector
+import custom.updater.local.LocalOtaPackage
+import custom.updater.local.OpenedLocalPayload
 import custom.updater.problem.DaemonFault
 import custom.updater.problem.DaemonUnreachable
 import custom.updater.problem.UpdateProblem
@@ -21,6 +24,7 @@ import custom.updater.record.InstallAttempt
 import custom.updater.record.InstallOrigin
 import custom.updater.record.RecordStore
 import custom.updater.record.UpdaterRecord
+import custom.updater.release.InstallTarget
 import custom.updater.release.OfferedRelease
 import custom.updater.release.RunningBuild
 import java.time.Instant
@@ -57,30 +61,52 @@ sealed interface InstallRequest {
     data class Busy(val reason: InstallCannotStart) : InstallRequest
 }
 
+sealed interface LocalInstallRequest {
+    data object Started : LocalInstallRequest
+
+    data class Busy(val reason: InstallCannotStart) : LocalInstallRequest
+}
+
+sealed interface LocalResumeRequest {
+    data object Started : LocalResumeRequest
+
+    data class Busy(val reason: InstallCannotStart) : LocalResumeRequest
+
+    data object NotSuspended : LocalResumeRequest
+}
+
 enum class NetworkPauseReason {
     NEEDS_MOBILE_DATA_CONSENT,
     NEEDS_UNMETERED_NETWORK,
 }
 
 data class PayloadSession(
-    val release: OfferedRelease,
+    val target: InstallTarget,
     val writing: Boolean = false,
     val retrying: Boolean = false,
     val download: DownloadProgress? = null,
 )
 
-data class InstallStop(val release: OfferedRelease, val problem: UpdateProblem)
+data class InstallStop(val target: InstallTarget, val problem: UpdateProblem)
 
 data class NetworkPause(val release: OfferedRelease, val reason: NetworkPauseReason)
 
 interface InstallEvents {
     fun onSessionStarted()
 
-    fun onApplied(release: OfferedRelease, origin: InstallOrigin?)
+    fun onApplied(target: InstallTarget, origin: InstallOrigin?)
 
-    fun onStopped(problem: UpdateProblem)
+    fun onStopped(target: InstallTarget, problem: UpdateProblem)
 
     fun onPausedForNetwork(pause: NetworkPause, origin: InstallOrigin?)
+}
+
+private sealed interface EnginePrepare {
+    data object Ready : EnginePrepare
+
+    data object AlreadyApplied : EnginePrepare
+
+    data class Refused(val problem: UpdateProblem) : EnginePrepare
 }
 
 private sealed interface WriteStart {
@@ -89,6 +115,14 @@ private sealed interface WriteStart {
     data object AlreadyApplied : WriteStart
 
     data class Refused(val problem: UpdateProblem) : WriteStart
+}
+
+private sealed interface LocalApplyStart {
+    data class Applying(val runId: Long) : LocalApplyStart
+
+    data object AlreadyApplied : LocalApplyStart
+
+    data class Stopped(val problem: UpdateProblem) : LocalApplyStart
 }
 
 private sealed interface SessionEnd {
@@ -102,6 +136,7 @@ class Installer(
     private val records: RecordStore,
     private val daemon: UpdaterDaemon,
     private val engine: UpdateEngineController,
+    private val localInspector: LocalOtaInspector,
     private val network: MeteredNetworkWatch,
     private val runningBuild: () -> RunningBuild,
     private val events: InstallEvents,
@@ -119,6 +154,11 @@ class Installer(
 
     val lastNetworkPause: StateFlow<NetworkPause?> = mutableLastNetworkPause.asStateFlow()
 
+    val hasPausedLocalInstall: Boolean
+        get() = records.record.value.attempt?.let {
+            it.target is InstallTarget.LocalPackage && it.suspendedInEngine && it.appliedAt == null
+        } == true && engine.state.value?.status?.runsPayload == true
+
     fun start() {
         assertMainThread()
         runs.start()
@@ -132,6 +172,7 @@ class Installer(
     ): InstallRequest {
         assertMainThread()
         findCannotStart()?.let { return InstallRequest.Busy(it) }
+        if (hasPausedLocalInstall) return InstallRequest.Busy(InstallCannotStart.ANOTHER_INSTALL_RUNS)
         val verdict = records.record.value.mobileDataPolicy.judge(
             metered = network.isMetered,
             consentGiven = mobileDataConsent,
@@ -143,6 +184,28 @@ class Installer(
         }
         startSession(release, origin, mobileDataConsent)
         return InstallRequest.Started
+    }
+
+    fun requestLocalInstall(ota: LocalOtaPackage): LocalInstallRequest {
+        assertMainThread()
+        findCannotStart()?.let { return LocalInstallRequest.Busy(it) }
+        startLocalSession(ota)
+        return LocalInstallRequest.Started
+    }
+
+    fun resumeLocalInstall(target: InstallTarget.LocalPackage): LocalResumeRequest {
+        assertMainThread()
+        findCannotStart()?.let { return LocalResumeRequest.Busy(it) }
+        val attempt = records.record.value.attempt
+        if (attempt?.target != target || !attempt.suspendedInEngine) {
+            return LocalResumeRequest.NotSuspended
+        }
+        if (engine.state.value?.status?.runsPayload != true) {
+            scope.launch { recordStop(target, UpdateProblem.EngineStopped) }
+            return LocalResumeRequest.NotSuspended
+        }
+        resumeLocalSession(target)
+        return LocalResumeRequest.Started
     }
 
     fun pause() {
@@ -157,13 +220,28 @@ class Installer(
             !sessionRuns && records.record.value.attempt?.suspendedInEngine == true -> return
         }
         pausing = true
+        val activeTarget = mutableSession.value?.target
         val paused = runs.stopForPause()
         val job = sessionJob
         job?.cancel()
         scope.launch {
             try {
                 job?.join()
-                records.update { it.withAttemptSuspended(paused == PausedRun.SUSPENDED) }
+                if (activeTarget is InstallTarget.LocalPackage) {
+                    when (paused) {
+                        PausedRun.SUSPENDED -> records.update { it.withAttemptSuspended(true) }
+                        PausedRun.CANCELLED -> recordStop(activeTarget, UpdateProblem.EngineStopped)
+                        PausedRun.NOTHING_RAN -> records.update { record ->
+                            if (record.attempt?.appliedAt == null && record.attempt?.suspendedInEngine == false) {
+                                record.copy(attempt = null)
+                            } else {
+                                record
+                            }
+                        }
+                    }
+                } else {
+                    records.update { it.withAttemptSuspended(paused == PausedRun.SUSPENDED) }
+                }
             } finally {
                 pausing = false
             }
@@ -180,23 +258,18 @@ class Installer(
         }
     }
 
-    private fun startSession(release: OfferedRelease, origin: InstallOrigin?, mobileDataConsent: Boolean) {
+    private fun launchSession(
+        target: InstallTarget,
+        initiallyWriting: Boolean = false,
+        body: suspend (Channel<RunEnd>) -> Unit,
+    ) {
         val inbox = Channel<RunEnd>(Channel.UNLIMITED)
         mutableLastStop.value = null
         mutableLastNetworkPause.value = null
-        mutableSession.value = PayloadSession(release)
+        mutableSession.value = PayloadSession(target, writing = initiallyWriting)
         sessionJob = scope.launch {
             try {
-                records.update { it.withAttemptStarted(release, origin, runningBuild()) }
-                events.onSessionStarted()
-                coroutineScope {
-                    val networkWatch = launch { pauseWhenNetworkForbids(release, origin, mobileDataConsent) }
-                    try {
-                        runSession(release, inbox)
-                    } finally {
-                        networkWatch.cancel()
-                    }
-                }
+                body(inbox)
             } finally {
                 inbox.close()
                 runs.detach(inbox)
@@ -205,18 +278,137 @@ class Installer(
         }
     }
 
+    private fun startSession(release: OfferedRelease, origin: InstallOrigin?, mobileDataConsent: Boolean) {
+        val target = InstallTarget.Published(release)
+        val previousAttempt = records.record.value.attempt
+        launchSession(target) { inbox ->
+            records.update { it.withAttemptStarted(target, origin, runningBuild()) }
+            events.onSessionStarted()
+            coroutineScope {
+                val networkWatch = launch { pauseWhenNetworkForbids(release, origin, mobileDataConsent) }
+                try {
+                    runSession(release, previousAttempt, inbox)
+                } finally {
+                    networkWatch.cancel()
+                }
+            }
+        }
+    }
+
+    private fun startLocalSession(ota: LocalOtaPackage) {
+        val previousAttempt = records.record.value.attempt
+        launchSession(ota.target) { inbox ->
+            records.update {
+                it.withAttemptStarted(
+                    target = ota.target,
+                    origin = InstallOrigin.PERSON,
+                    running = runningBuild(),
+                    payloadFileHashBase64 = ota.fileHashBase64,
+                )
+            }
+            events.onSessionStarted()
+            var applyStarted = false
+            val start = localInspector.withOpenedPayload(ota) { opened ->
+                when (opened) {
+                    is OpenedLocalPayload.Unusable ->
+                        LocalApplyStart.Stopped(UpdateProblem.LocalPackageUnusable(opened.reason))
+                    is OpenedLocalPayload.Ready -> when (val prep = prepareEngineForApply(ota.target, previousAttempt, ota.fileHashBase64)) {
+                        EnginePrepare.AlreadyApplied -> LocalApplyStart.AlreadyApplied
+                        is EnginePrepare.Refused -> LocalApplyStart.Stopped(prep.problem)
+                        EnginePrepare.Ready -> when (val started = runs.applyLocal(opened.source, inbox)) {
+                            is RunStart.Applying -> {
+                                applyStarted = true
+                                LocalApplyStart.Applying(started.runId)
+                            }
+                            is RunStart.Refused -> LocalApplyStart.Stopped(UpdateProblem.EngineRefused(started.cause))
+                        }
+                    }
+                }
+            }
+            val end = when (start) {
+                LocalApplyStart.AlreadyApplied -> SessionEnd.Applied(careMapProblem = null)
+                is LocalApplyStart.Stopped -> SessionEnd.Stopped(start.problem)
+                is LocalApplyStart.Applying -> {
+                    updateSession { copy(writing = true) }
+                    awaitLocalRunEnd(start.runId, inbox)
+                }
+            }
+            concludeLocalSession(ota.target, end, applyStarted)
+        }
+    }
+
+    private fun resumeLocalSession(target: InstallTarget.LocalPackage) {
+        launchSession(target, initiallyWriting = true) { inbox ->
+            records.update { record ->
+                record.copy(attempt = record.attempt?.copy(lastProblem = null, suspendedInEngine = false))
+            }
+            events.onSessionStarted()
+            val started = runs.resume(inbox)
+            val end = when (started) {
+                is RunStart.Applying -> awaitLocalRunEnd(started.runId, inbox)
+                is RunStart.Refused -> SessionEnd.Stopped(UpdateProblem.EngineRefused(started.cause))
+            }
+            concludeLocalSession(target, end, applyStarted = started is RunStart.Applying)
+        }
+    }
+
+    private suspend fun concludeLocalSession(
+        target: InstallTarget.LocalPackage,
+        end: SessionEnd,
+        applyStarted: Boolean,
+    ) {
+        val settled = if (end is SessionEnd.Stopped && applyStarted && engine.state.value?.status == EngineStatus.UPDATED_NEED_REBOOT) {
+            SessionEnd.Applied(careMapProblem = null)
+        } else {
+            end
+        }
+        when (settled) {
+            is SessionEnd.Applied -> markApplied(target, careMapProblem = null)
+            is SessionEnd.Stopped -> {
+                if (applyStarted) runs.cancel()
+                recordStop(target, settled.problem)
+            }
+        }
+    }
+
+    private suspend fun awaitLocalRunEnd(runId: Long, inbox: Channel<RunEnd>): SessionEnd {
+        while (true) {
+            val ended = inbox.receive()
+            if (ended.runId != runId) {
+                Log.i(TAG, "the superseded run ${ended.runId} of update_engine ended: $ended")
+                continue
+            }
+            return when (ended) {
+                is RunEnd.Completed -> finishEngineRun(ended.code) { SessionEnd.Applied(careMapProblem = null) }
+                is RunEnd.EngineLost -> SessionEnd.Stopped(UpdateProblem.EngineStopped)
+            }
+        }
+    }
+
     private suspend fun reportAppliedUpdatesWithoutSession() {
         combine(engine.state, records.record, mutableSession) { state, record, session ->
             record.attempt.takeIf {
-                session == null && state?.status == EngineStatus.UPDATED_NEED_REBOOT && it?.appliedAt == null
+                session == null &&
+                    state?.status == EngineStatus.UPDATED_NEED_REBOOT &&
+                    it?.appliedAt == null &&
+                    it?.lastProblem == null &&
+                    it?.payloadFileHashBase64 != null
             }
         }
             .distinctUntilChanged()
             .collectLatest { attempt ->
                 if (attempt == null || sessionJob?.isActive == true) return@collectLatest
-                Log.i(TAG, "update_engine applied ${attempt.target.tag} outside a session, updaterd hears of it now")
-                val report = daemon.reportApplied(attempt.target.tag)
-                markApplied(attempt.target, (report as? AppliedReport.Refused)?.problem)
+                when (val target = attempt.target) {
+                    is InstallTarget.Published -> {
+                        Log.i(TAG, "update_engine applied ${target.release.tag} outside a session, updaterd hears of it now")
+                        val report = daemon.reportApplied(target.release.tag)
+                        markApplied(target, (report as? AppliedReport.Refused)?.problem)
+                    }
+                    is InstallTarget.LocalPackage -> {
+                        Log.i(TAG, "update_engine applied local package ${target.displayName} outside a session")
+                        markApplied(target, careMapProblem = null)
+                    }
+                }
             }
     }
 
@@ -238,19 +430,23 @@ class Installer(
         pause()
     }
 
-    private suspend fun runSession(release: OfferedRelease, inbox: Channel<RunEnd>) {
+    private suspend fun runSession(release: OfferedRelease, previousAttempt: InstallAttempt?, inbox: Channel<RunEnd>) {
+        val target = InstallTarget.Published(release)
         var reopenAllowed = true
         while (true) {
-            val end = streamPayload(release, inbox).let { end ->
-                if (end is SessionEnd.Stopped && engineHoldsAppliedAttemptOf(release)) SessionEnd.Applied(end.problem) else end
+            val (end, applyStarted) = streamPayload(release, previousAttempt, inbox)
+            val settled = if (end is SessionEnd.Stopped && applyStarted && engine.state.value?.status == EngineStatus.UPDATED_NEED_REBOOT) {
+                SessionEnd.Applied(end.problem)
+            } else {
+                end
             }
-            when (end) {
+            when (settled) {
                 is SessionEnd.Applied -> {
-                    markApplied(release, end.careMapProblem)
+                    markApplied(target, settled.careMapProblem)
                     return
                 }
                 is SessionEnd.Stopped -> {
-                    val problem = end.problem
+                    val problem = settled.problem
                     runs.cancel()
                     if (reopenAllowed && problem == UpdateProblem.DaemonFailed(DaemonFault.LOCAL_COPY_UNREADABLE)) {
                         Log.i(TAG, "a copy on this phone cannot be read, the payload opens again without it")
@@ -258,21 +454,23 @@ class Installer(
                         updateSession { copy(writing = false, download = null) }
                         continue
                     }
-                    Log.e(TAG, "the install of ${release.tag} stopped: ${problem.technicalSummary}")
-                    records.update { it.withAttemptProblem(problem) }
-                    mutableLastStop.value = InstallStop(release, problem)
-                    events.onStopped(problem)
+                    recordStop(target, problem)
                     return
                 }
             }
         }
     }
 
-    private suspend fun streamPayload(release: OfferedRelease, inbox: Channel<RunEnd>): SessionEnd = coroutineScope {
+    private suspend fun streamPayload(
+        release: OfferedRelease,
+        previousAttempt: InstallAttempt?,
+        inbox: Channel<RunEnd>,
+    ): Pair<SessionEnd, Boolean> = coroutineScope {
         val payloadEvents = daemon.openPayload(release.tag).produceIn(this)
         val speed = DownloadSpeed()
         var payload: OpenedPayload? = null
         var runId: Long? = null
+        var applyStarted = false
         try {
             var end: SessionEnd? = null
             while (end == null) {
@@ -283,9 +481,10 @@ class Installer(
                                 payload = event.payload
                                 null
                             }
-                            is PayloadEvent.Ready -> when (val start = startWriting(event.source, release, inbox)) {
+                            is PayloadEvent.Ready -> when (val start = startWriting(event.source, release, previousAttempt, inbox)) {
                                 is WriteStart.Applying -> {
                                     runId = start.runId
+                                    applyStarted = true
                                     updateSession { copy(writing = true) }
                                     null
                                 }
@@ -311,31 +510,29 @@ class Installer(
                             null
                         } else {
                             when (ended) {
-                                is RunEnd.Completed -> finishWriting(ended.code, payload)
+                                is RunEnd.Completed -> finishEngineRun(ended.code) { reportApplied(payload) }
                                 is RunEnd.EngineLost -> SessionEnd.Stopped(UpdateProblem.EngineStopped)
                             }
                         }
                     }
                 }
             }
-            end
+            end to applyStarted
         } finally {
             payloadEvents.cancel()
         }
     }
 
-    private suspend fun startWriting(source: PayloadSource, release: OfferedRelease, inbox: Channel<RunEnd>): WriteStart {
-        val status = engine.awaitStatus { it != EngineStatus.CLEANUP_PREVIOUS_UPDATE }
-            ?: return WriteStart.Refused(UpdateProblem.EngineStopped)
-        if (status == EngineStatus.UPDATED_NEED_REBOOT) {
-            return if (engineHoldsAppliedAttemptOf(release)) {
-                WriteStart.AlreadyApplied
-            } else {
-                WriteStart.Refused(UpdateProblem.EngineRefused("another update waits for the restart"))
-            }
-        }
-        if (status.runsPayload) {
-            runs.cancelForReapply()?.let { return WriteStart.Refused(it) }
+    private suspend fun startWriting(
+        source: PayloadSource,
+        release: OfferedRelease,
+        previousAttempt: InstallAttempt?,
+        inbox: Channel<RunEnd>,
+    ): WriteStart {
+        when (val prep = prepareEngineForApply(InstallTarget.Published(release), previousAttempt)) {
+            EnginePrepare.AlreadyApplied -> return WriteStart.AlreadyApplied
+            is EnginePrepare.Refused -> return WriteStart.Refused(prep.problem)
+            EnginePrepare.Ready -> Unit
         }
         records.update { record ->
             record.copy(attempt = record.attempt?.copy(payloadFileHashBase64 = source.fileHashBase64))
@@ -346,23 +543,53 @@ class Installer(
         }
     }
 
+    private suspend fun prepareEngineForApply(
+        target: InstallTarget,
+        previousAttempt: InstallAttempt?,
+        payloadFileHashBase64: String? = null,
+    ): EnginePrepare {
+        val status = engine.awaitStatus { it != EngineStatus.CLEANUP_PREVIOUS_UPDATE }
+            ?: return EnginePrepare.Refused(UpdateProblem.EngineStopped)
+        if (status == EngineStatus.UPDATED_NEED_REBOOT) {
+            return if (previousAttempt != null && attemptMatches(previousAttempt, target, payloadFileHashBase64)) {
+                EnginePrepare.AlreadyApplied
+            } else {
+                EnginePrepare.Refused(UpdateProblem.EngineRefused("another update waits for the restart"))
+            }
+        }
+        if (status.runsPayload) {
+            runs.cancelForReapply()?.let { return EnginePrepare.Refused(it) }
+        }
+        return EnginePrepare.Ready
+    }
+
     /**
      * update_engine reports the success of a run before it reports UPDATED_NEED_REBOOT
      * (aosp/update_attempter_android.cc TerminateUpdateAndNotify, read 2026-12-05), so the update counts as applied
      * only once that status follows.
      */
-    private suspend fun finishWriting(code: EngineErrorCode, payload: OpenedPayload?): SessionEnd {
+    private suspend fun finishEngineRun(
+        code: EngineErrorCode,
+        onApplied: suspend () -> SessionEnd.Applied,
+    ): SessionEnd {
         if (!code.isSuccess) return SessionEnd.Stopped(UpdateProblem.EngineFailed(code))
         return when (engine.awaitStatus { !it.runsPayload }) {
-            EngineStatus.UPDATED_NEED_REBOOT -> reportApplied(payload)
+            EngineStatus.UPDATED_NEED_REBOOT -> onApplied()
             else -> SessionEnd.Stopped(UpdateProblem.EngineStopped)
         }
     }
 
-    private suspend fun markApplied(release: OfferedRelease, careMapProblem: UpdateProblem?) {
+    private suspend fun markApplied(target: InstallTarget, careMapProblem: UpdateProblem?) {
         careMapProblem?.let { Log.e(TAG, "updaterd did not write the care map: ${it.technicalSummary}") }
         val record = records.update { it.withAttemptApplied(careMapProblem) }
-        events.onApplied(release, record.attempt?.origin)
+        events.onApplied(target, record.attempt?.origin)
+    }
+
+    private suspend fun recordStop(target: InstallTarget, problem: UpdateProblem) {
+        Log.e(TAG, "the install of ${target.displayName} stopped: ${problem.technicalSummary}")
+        records.update { it.withAttemptProblem(problem) }
+        mutableLastStop.value = InstallStop(target, problem)
+        events.onStopped(target, problem)
     }
 
     private suspend fun reportApplied(payload: OpenedPayload?): SessionEnd.Applied {
@@ -374,9 +601,17 @@ class Installer(
         return SessionEnd.Applied((report as? AppliedReport.Refused)?.problem)
     }
 
-    private fun engineHoldsAppliedAttemptOf(release: OfferedRelease): Boolean =
-        engine.state.value?.status == EngineStatus.UPDATED_NEED_REBOOT &&
-            records.record.value.attempt?.target?.tag == release.tag
+    private fun attemptMatches(
+        previous: InstallAttempt,
+        next: InstallTarget,
+        payloadFileHashBase64: String?,
+    ): Boolean = when (next) {
+        is InstallTarget.Published -> previous.target.matchesRelease(next.release.tag)
+        is InstallTarget.LocalPackage ->
+            previous.target is InstallTarget.LocalPackage &&
+                payloadFileHashBase64 != null &&
+                previous.payloadFileHashBase64 == payloadFileHashBase64
+    }
 
     private fun recordCompletionOutsideSession(code: EngineErrorCode) {
         Log.i(TAG, "update_engine ended a payload of no open session with code ${code.value}")
@@ -401,17 +636,31 @@ class Installer(
     }
 }
 
-private fun UpdaterRecord.withAttemptStarted(release: OfferedRelease, origin: InstallOrigin?, running: RunningBuild): UpdaterRecord {
-    val continued = attempt?.takeIf { it.target.tag == release.tag && it.appliedAt == null }
+private fun UpdaterRecord.withAttemptStarted(
+    target: InstallTarget,
+    origin: InstallOrigin?,
+    running: RunningBuild,
+    payloadFileHashBase64: String? = null,
+): UpdaterRecord {
+    val publishedTag = target.publishedTag
+    val continued = publishedTag?.let { tag ->
+        attempt?.takeIf { it.target.matchesRelease(tag) && it.appliedAt == null }
+    }
     val started = continued?.copy(
         origin = origin ?: continued.origin,
         lastProblem = null,
         suspendedInEngine = false,
     )
-        ?: InstallAttempt(target = release, from = running, origin = origin, startedAt = Instant.now())
+        ?: InstallAttempt(
+            target = target,
+            from = running,
+            origin = origin,
+            startedAt = Instant.now(),
+            payloadFileHashBase64 = payloadFileHashBase64,
+        )
     return copy(
         attempt = started,
-        scheduledNightInstallTag = scheduledNightInstallTag.takeUnless { it == release.tag },
+        scheduledNightInstallTag = scheduledNightInstallTag.takeUnless { publishedTag != null && it == publishedTag },
     )
 }
 
@@ -422,4 +671,4 @@ private fun UpdaterRecord.withAttemptApplied(problem: UpdateProblem?): UpdaterRe
     copy(attempt = attempt?.copy(appliedAt = Instant.now(), lastProblem = problem))
 
 private fun UpdaterRecord.withAttemptProblem(problem: UpdateProblem): UpdaterRecord =
-    copy(attempt = attempt?.copy(lastProblem = problem))
+    copy(attempt = attempt?.copy(lastProblem = problem, suspendedInEngine = false))

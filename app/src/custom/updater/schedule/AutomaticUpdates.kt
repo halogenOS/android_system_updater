@@ -38,8 +38,12 @@ class AutomaticUpdates(
         if (state.failure != null) return state.failure.problem.isTemporary
         val offered = state.report?.offered ?: return false
         val record = records.record.value
-        val appliedBefore = record.attempt?.let { it.target.tag == offered.tag && it.appliedAt != null } == true
+        val appliedBefore = record.attempt?.let { it.target.matchesRelease(offered.tag) && it.appliedAt != null } == true
         if (appliedBefore || installer.session.value != null || record.scheduledNightInstallTag == offered.tag) {
+            return false
+        }
+        if (installer.hasPausedLocalInstall) {
+            offers.onUpdateOffered(offered, installsTonight = false)
             return false
         }
         when (record.installSchedule) {
@@ -103,7 +107,8 @@ class AutomaticUpdates(
             InstallRequest.Started -> false
             InstallRequest.NeedsMobileDataConsent, InstallRequest.NeedsUnmeteredNetwork -> true
             is InstallRequest.Busy -> when (request.reason) {
-                InstallCannotStart.ANOTHER_INSTALL_RUNS -> installer.session.value?.release?.tag != offered.tag
+                InstallCannotStart.ANOTHER_INSTALL_RUNS ->
+                    installer.session.value?.target?.matchesRelease(offered.tag) != true
                 InstallCannotStart.UPDATE_WAITS_FOR_RESTART -> false
                 InstallCannotStart.PREVIOUS_UPDATE_FINISHING, InstallCannotStart.ENGINE_NOT_CONNECTED -> true
             }

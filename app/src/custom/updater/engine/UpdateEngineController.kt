@@ -87,7 +87,13 @@ class UpdateEngineController(
         applyPayload(source.url, 0L, source.size.bytes, source.engineHeaders)
     }
 
+    fun applyLocal(source: LocalPayloadSource): EngineCall = call("applyPayloadFd") {
+        applyPayload(source.assetFd, source.engineHeaders)
+    }
+
     fun suspendApplying(): EngineCall = call("suspend") { suspend() }
+
+    fun resumeApplying(): EngineCall = call("resume") { resume() }
 
     fun cancelApplying(): EngineCall = call("cancel") { cancel() }
 
