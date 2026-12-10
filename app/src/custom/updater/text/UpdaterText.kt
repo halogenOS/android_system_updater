@@ -82,7 +82,11 @@ fun Context.formatKindTag(kind: BuildKind): String = getString(
     },
 )
 
-fun Context.formatSettingsSummary(channel: UpdateChannel, schedule: CheckSchedule): String = getString(
+fun Context.formatSettingsSummary(
+    channel: UpdateChannel,
+    automaticUpdatesEnabled: Boolean,
+    schedule: CheckSchedule,
+): String = getString(
     R.string.settings_summary,
     getString(
         when (channel) {
@@ -92,10 +96,13 @@ fun Context.formatSettingsSummary(channel: UpdateChannel, schedule: CheckSchedul
         },
     ),
     getString(
-        when (schedule) {
-            CheckSchedule.DAILY -> R.string.settings_summary_checks_daily
-            CheckSchedule.WEEKLY -> R.string.settings_summary_checks_weekly
-            CheckSchedule.OFF -> R.string.settings_summary_checks_off
+        if (!automaticUpdatesEnabled) {
+            R.string.settings_summary_automatic_off
+        } else {
+            when (schedule) {
+                CheckSchedule.DAILY -> R.string.settings_summary_checks_daily
+                CheckSchedule.WEEKLY -> R.string.settings_summary_checks_weekly
+            }
         },
     ),
 )

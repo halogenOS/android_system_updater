@@ -159,6 +159,9 @@ class Installer(
             it.target is InstallTarget.LocalPackage && it.suspendedInEngine && it.appliedAt == null
         } == true && engine.state.value?.status?.runsPayload == true
 
+    val canStartInstall: Boolean
+        get() = findCannotStart() == null && !hasPausedLocalInstall
+
     fun start() {
         assertMainThread()
         runs.start()
@@ -660,7 +663,7 @@ private fun UpdaterRecord.withAttemptStarted(
         )
     return copy(
         attempt = started,
-        scheduledNightInstallTag = scheduledNightInstallTag.takeUnless { publishedTag != null && it == publishedTag },
+        scheduledNightInstall = scheduledNightInstall.takeUnless { publishedTag != null && it?.tag == publishedTag },
     )
 }
 

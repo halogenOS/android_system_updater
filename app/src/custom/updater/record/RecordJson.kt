@@ -17,15 +17,19 @@ import org.json.JSONException
 import org.json.JSONObject
 
 private const val TAG = "RecordJson"
+private const val LEGACY_CHECK_SCHEDULE_OFF = "OFF"
 
 private object RecordKey {
     const val CHANNEL = "channel"
+    const val AUTOMATIC_UPDATES_ENABLED = "automaticUpdatesEnabled"
     const val CHECK_SCHEDULE = "checkSchedule"
     const val MOBILE_DATA_POLICY = "mobileDataPolicy"
     const val INSTALL_SCHEDULE = "installSchedule"
     const val LAST_CHECKED_AT = "lastCheckedAtMillis"
     const val NIGHT_INSTALL_TAG = "scheduledNightInstallTag"
+    const val NIGHT_INSTALL_ORIGIN = "scheduledNightInstallOrigin"
     const val NIGHT_RESTART = "scheduledNightRestart"
+    const val NIGHT_RESTART_ORIGIN = "scheduledNightRestartOrigin"
     const val ATTEMPT = "attempt"
 }
 
@@ -74,7 +78,6 @@ private val CheckSchedule.stored: String
     get() = when (this) {
         CheckSchedule.DAILY -> "DAILY"
         CheckSchedule.WEEKLY -> "WEEKLY"
-        CheckSchedule.OFF -> "OFF"
     }
 
 private val MobileDataPolicy.stored: String
@@ -86,8 +89,9 @@ private val MobileDataPolicy.stored: String
 
 private val InstallSchedule.stored: String
     get() = when (this) {
-        InstallSchedule.RIGHT_AWAY -> "RIGHT_AWAY"
+        InstallSchedule.NOTIFY_ONLY -> "NOTIFY_ONLY"
         InstallSchedule.AT_NIGHT -> "AT_NIGHT"
+        InstallSchedule.RIGHT_AWAY -> "RIGHT_AWAY"
     }
 
 private val InstallOrigin.stored: String
@@ -95,16 +99,27 @@ private val InstallOrigin.stored: String
         InstallOrigin.PERSON -> "PERSON"
         InstallOrigin.AUTOMATIC -> "AUTOMATIC"
         InstallOrigin.NIGHT -> "NIGHT"
+        InstallOrigin.AUTOMATIC_NIGHT -> "AUTOMATIC_NIGHT"
+    }
+
+private val ScheduleOrigin.stored: String
+    get() = when (this) {
+        ScheduleOrigin.PERSON -> "PERSON"
+        ScheduleOrigin.AUTOMATIC -> "AUTOMATIC"
     }
 
 internal fun encodeRecord(record: UpdaterRecord): String = JSONObject().apply {
     record.chosenChannel?.let { put(RecordKey.CHANNEL, it.stored) }
+    put(RecordKey.AUTOMATIC_UPDATES_ENABLED, record.automaticUpdatesEnabled)
     put(RecordKey.CHECK_SCHEDULE, record.checkSchedule.stored)
     put(RecordKey.MOBILE_DATA_POLICY, record.mobileDataPolicy.stored)
     put(RecordKey.INSTALL_SCHEDULE, record.installSchedule.stored)
     record.lastCheckedAt?.let { put(RecordKey.LAST_CHECKED_AT, it.toEpochMilli()) }
-    record.scheduledNightInstallTag?.let { put(RecordKey.NIGHT_INSTALL_TAG, it.text) }
-    put(RecordKey.NIGHT_RESTART, record.scheduledNightRestart)
+    record.scheduledNightInstall?.let {
+        put(RecordKey.NIGHT_INSTALL_TAG, it.tag.text)
+        put(RecordKey.NIGHT_INSTALL_ORIGIN, it.origin.stored)
+    }
+    record.scheduledNightRestart?.let { put(RecordKey.NIGHT_RESTART_ORIGIN, it.stored) }
     record.attempt?.let { put(RecordKey.ATTEMPT, encodeAttempt(it)) }
 }.toString()
 
@@ -154,8 +169,21 @@ internal fun decodeRecord(text: String): UpdaterRecord {
         return UpdaterRecord()
     }
     val defaults = UpdaterRecord()
+    val legacyCheckOff = json.readString(RecordKey.CHECK_SCHEDULE) == LEGACY_CHECK_SCHEDULE_OFF
+    val automaticUpdatesEnabled = json.readBoolean(RecordKey.AUTOMATIC_UPDATES_ENABLED)
+        ?: if (legacyCheckOff) false else defaults.automaticUpdatesEnabled
+    val scheduledNightInstall = json.readString(RecordKey.NIGHT_INSTALL_TAG)
+        ?.let(ReleaseTag::parse)
+        ?.let { tag ->
+            val origin = json.readStored(RecordKey.NIGHT_INSTALL_ORIGIN, ScheduleOrigin.entries) { it.stored }
+                ?: ScheduleOrigin.PERSON
+            ScheduledNightInstall(tag, origin)
+        }
+    val scheduledNightRestart = json.readStored(RecordKey.NIGHT_RESTART_ORIGIN, ScheduleOrigin.entries) { it.stored }
+        ?: if (json.optBoolean(RecordKey.NIGHT_RESTART, false)) ScheduleOrigin.PERSON else null
     return UpdaterRecord(
         chosenChannel = json.readStored(RecordKey.CHANNEL, UpdateChannel.entries) { it.stored },
+        automaticUpdatesEnabled = automaticUpdatesEnabled,
         checkSchedule = json.readStored(RecordKey.CHECK_SCHEDULE, CheckSchedule.entries) { it.stored }
             ?: defaults.checkSchedule,
         mobileDataPolicy = json.readStored(RecordKey.MOBILE_DATA_POLICY, MobileDataPolicy.entries) { it.stored }
@@ -163,8 +191,8 @@ internal fun decodeRecord(text: String): UpdaterRecord {
         installSchedule = json.readStored(RecordKey.INSTALL_SCHEDULE, InstallSchedule.entries) { it.stored }
             ?: defaults.installSchedule,
         lastCheckedAt = json.readInstant(RecordKey.LAST_CHECKED_AT),
-        scheduledNightInstallTag = json.readString(RecordKey.NIGHT_INSTALL_TAG)?.let(ReleaseTag::parse),
-        scheduledNightRestart = json.optBoolean(RecordKey.NIGHT_RESTART, defaults.scheduledNightRestart),
+        scheduledNightInstall = scheduledNightInstall,
+        scheduledNightRestart = scheduledNightRestart,
         attempt = json.optJSONObject(RecordKey.ATTEMPT)?.let(::decodeAttempt),
     )
 }

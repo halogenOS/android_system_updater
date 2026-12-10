@@ -17,16 +17,16 @@ private enum class UpdateJob(val id: Int, val service: Class<out JobService>) {
     CHECK(1, UpdateCheckJobService::class.java),
     NIGHT_INSTALL(2, NightInstallJobService::class.java),
     NIGHT_RESTART(3, NightRestartJobService::class.java),
-    CHECK_SOON(4, UpdateCheckJobService::class.java),
+    CHECK_SOON(4, ReconcileCheckJobService::class.java),
 }
 
 class UpdateJobs(private val context: Context, private val scheduler: JobScheduler) {
-    fun scheduleChecks(schedule: CheckSchedule) {
-        val interval = schedule.interval
-        if (interval == null) {
+    fun scheduleChecks(enabled: Boolean, schedule: CheckSchedule) {
+        if (!enabled) {
             scheduler.cancel(UpdateJob.CHECK.id)
             return
         }
+        val interval = schedule.interval
         if (scheduler.getPendingJob(UpdateJob.CHECK.id)?.intervalMillis == interval.toMillis()) return
         val scheduled = schedule(
             UpdateJob.CHECK.builder()

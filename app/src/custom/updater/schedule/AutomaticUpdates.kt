@@ -5,6 +5,7 @@ package custom.updater.schedule
 
 import android.os.PowerManager
 import android.util.Log
+import custom.updater.check.CheckState
 import custom.updater.check.UpdateChecker
 import custom.updater.engine.EngineStatus
 import custom.updater.engine.UpdateEngineController
@@ -17,11 +18,13 @@ import custom.updater.record.InstallOrigin
 import custom.updater.record.InstallSchedule
 import custom.updater.record.MobileDataPolicy
 import custom.updater.record.RecordStore
+import custom.updater.record.ScheduleOrigin
+import custom.updater.record.ScheduledNightInstall
 import custom.updater.release.OfferedRelease
 import java.time.ZonedDateTime
 
 fun interface UpdateOfferListener {
-    fun onUpdateOffered(release: OfferedRelease, installsTonight: Boolean)
+    fun onUpdateOffered(release: OfferedRelease, installsTonight: Boolean, canInstall: Boolean)
 }
 
 class AutomaticUpdates(
@@ -33,67 +36,111 @@ class AutomaticUpdates(
     private val offers: UpdateOfferListener,
     private val power: PowerManager,
 ) {
+    suspend fun runReconcileCheck(): Boolean = checker.check().shouldRetry
+
     suspend fun runScheduledCheck(): Boolean {
+        if (!records.record.value.automaticUpdatesEnabled) return false
         val state = checker.check()
-        if (state.failure != null) return state.failure.problem.isTemporary
+        if (state.failure != null) return state.shouldRetry
         val offered = state.report?.offered ?: return false
         val record = records.record.value
+        if (!record.automaticUpdatesEnabled) return false
         val appliedBefore = record.attempt?.let { it.target.matchesRelease(offered.tag) && it.appliedAt != null } == true
-        if (appliedBefore || installer.session.value != null || record.scheduledNightInstallTag == offered.tag) {
+        if (appliedBefore || installer.session.value != null || record.scheduledNightInstall?.tag == offered.tag) {
             return false
         }
         if (installer.hasPausedLocalInstall) {
-            offers.onUpdateOffered(offered, installsTonight = false)
+            offers.onUpdateOffered(offered, installsTonight = false, canInstall = false)
             return false
         }
         when (record.installSchedule) {
-            InstallSchedule.RIGHT_AWAY ->
-                if (installer.requestInstall(offered, InstallOrigin.AUTOMATIC) != InstallRequest.Started) {
-                    offers.onUpdateOffered(offered, installsTonight = false)
+            InstallSchedule.NOTIFY_ONLY ->
+                offers.onUpdateOffered(offered, installsTonight = false, canInstall = installer.canStartInstall)
+            InstallSchedule.RIGHT_AWAY -> {
+                val request = installer.requestInstall(offered, InstallOrigin.AUTOMATIC)
+                if (request != InstallRequest.Started) {
+                    offers.onUpdateOffered(
+                        offered,
+                        installsTonight = false,
+                        canInstall = request !is InstallRequest.Busy,
+                    )
                 }
+            }
             InstallSchedule.AT_NIGHT -> {
-                installTonight(offered)
-                offers.onUpdateOffered(offered, installsTonight = records.record.value.scheduledNightInstallTag == offered.tag)
+                installTonight(offered, ScheduleOrigin.AUTOMATIC)
+                val scheduled = records.record.value.scheduledNightInstall?.tag == offered.tag
+                offers.onUpdateOffered(offered, installsTonight = scheduled, canInstall = !scheduled && installer.canStartInstall)
             }
         }
         return false
     }
 
-    suspend fun installTonight(release: OfferedRelease) {
-        val record = records.update { it.copy(scheduledNightInstallTag = release.tag) }
+    suspend fun installTonight(release: OfferedRelease, origin: ScheduleOrigin = ScheduleOrigin.PERSON) {
+        val record = records.update { current ->
+            val effectiveOrigin = if (current.scheduledNightInstall?.origin == ScheduleOrigin.PERSON) {
+                ScheduleOrigin.PERSON
+            } else {
+                origin
+            }
+            current.copy(scheduledNightInstall = ScheduledNightInstall(release.tag, effectiveOrigin))
+        }
         scheduleNightInstallOrForget(record.mobileDataPolicy)
     }
 
     suspend fun rescheduleInstallTonight() {
         val record = records.record.value
-        if (record.scheduledNightInstallTag != null) scheduleNightInstallOrForget(record.mobileDataPolicy)
+        if (record.scheduledNightInstall != null) scheduleNightInstallOrForget(record.mobileDataPolicy)
     }
 
     suspend fun restoreInstallTonight() {
         val record = records.record.value
-        if (record.scheduledNightInstallTag != null && !jobs.nightInstallPending) {
-            Log.i(TAG, "the install tonight of ${record.scheduledNightInstallTag} had no job, it is scheduled again")
+        val scheduled = record.scheduledNightInstall ?: return
+        if (!scheduled.origin.isPermitted(record.automaticUpdatesEnabled)) {
+            cancelAutomaticInstallTonight()
+            return
+        }
+        if (!jobs.nightInstallPending) {
+            Log.i(TAG, "the install tonight of ${scheduled.tag} had no job, it is scheduled again")
             scheduleNightInstallOrForget(record.mobileDataPolicy)
         }
     }
 
     suspend fun cancelInstallTonight() {
-        records.update { it.copy(scheduledNightInstallTag = null) }
+        records.update { it.copy(scheduledNightInstall = null) }
         jobs.cancelNightInstall()
+    }
+
+    suspend fun cancelAutomaticInstallTonight() {
+        var cancelled = false
+        records.update { record ->
+            if (record.scheduledNightInstall?.origin == ScheduleOrigin.AUTOMATIC) {
+                cancelled = true
+                record.copy(scheduledNightInstall = null)
+            } else {
+                record
+            }
+        }
+        if (cancelled) jobs.cancelNightInstall()
     }
 
     suspend fun runNightInstall(): Boolean {
         val record = records.record.value
-        if (record.scheduledNightInstallTag == null) return false
+        val scheduled = record.scheduledNightInstall ?: return false
+        if (!scheduled.origin.isPermitted(record.automaticUpdatesEnabled)) {
+            cancelAutomaticInstallTonight()
+            return false
+        }
         if (!NightSpan.INSTALL.contains(ZonedDateTime.now())) {
             scheduleNightInstallOrForget(record.mobileDataPolicy)
             return false
         }
         val state = checker.check()
         if (state.failure != null) {
-            val problem = state.failure.problem
-            if (problem.isTemporary) return true
-            Log.w(TAG, "the check before the install at night failed for good, so the install is dropped: ${problem.technicalSummary}")
+            if (state.shouldRetry) return true
+            Log.w(
+                TAG,
+                "the check before the install at night failed for good, so the install is dropped: ${state.failure.problem.technicalSummary}",
+            )
             forgetInstallTonight()
             return false
         }
@@ -102,7 +149,7 @@ class AutomaticUpdates(
             forgetInstallTonight()
             return false
         }
-        val request = installer.requestInstall(offered, InstallOrigin.NIGHT)
+        val request = installer.requestInstall(offered, scheduled.origin.nightInstallOrigin)
         val retry = when (request) {
             InstallRequest.Started -> false
             InstallRequest.NeedsMobileDataConsent, InstallRequest.NeedsUnmeteredNetwork -> true
@@ -121,26 +168,44 @@ class AutomaticUpdates(
         return retry
     }
 
-    suspend fun restartTonight() {
-        records.update { it.copy(scheduledNightRestart = true) }
-        if (!jobs.scheduleNightRestart()) records.update { it.copy(scheduledNightRestart = false) }
+    suspend fun restartTonight(origin: ScheduleOrigin = ScheduleOrigin.PERSON) {
+        records.update { it.copy(scheduledNightRestart = origin) }
+        if (!jobs.scheduleNightRestart()) records.update { it.copy(scheduledNightRestart = null) }
     }
 
     suspend fun cancelRestartTonight() {
-        records.update { it.copy(scheduledNightRestart = false) }
+        records.update { it.copy(scheduledNightRestart = null) }
         jobs.cancelNightRestart()
     }
 
+    suspend fun cancelAutomaticRestartTonight() {
+        var cancelled = false
+        records.update { record ->
+            if (record.scheduledNightRestart == ScheduleOrigin.AUTOMATIC) {
+                cancelled = true
+                record.copy(scheduledNightRestart = null)
+            } else {
+                record
+            }
+        }
+        if (cancelled) jobs.cancelNightRestart()
+    }
+
     suspend fun runNightRestart(): Boolean {
-        if (!records.record.value.scheduledNightRestart) return false
+        val record = records.record.value
+        val scheduled = record.scheduledNightRestart ?: return false
+        if (!scheduled.isPermitted(record.automaticUpdatesEnabled)) {
+            cancelAutomaticRestartTonight()
+            return false
+        }
         if (!NightSpan.RESTART.contains(ZonedDateTime.now())) {
-            if (!jobs.scheduleNightRestart()) records.update { it.copy(scheduledNightRestart = false) }
+            if (!jobs.scheduleNightRestart()) records.update { it.copy(scheduledNightRestart = null) }
             return false
         }
         when (engine.awaitStatus()) {
             EngineStatus.UPDATED_NEED_REBOOT -> restartNow()
             null -> return true
-            else -> records.update { it.copy(scheduledNightRestart = false) }
+            else -> records.update { it.copy(scheduledNightRestart = null) }
         }
         return false
     }
@@ -150,10 +215,13 @@ class AutomaticUpdates(
     }
 
     private suspend fun forgetInstallTonight() {
-        records.update { it.copy(scheduledNightInstallTag = null) }
+        records.update { it.copy(scheduledNightInstall = null) }
     }
 
     fun restartNow() = power.reboot(null)
+
+    private val CheckState.shouldRetry: Boolean
+        get() = failure?.problem?.isTemporary == true
 
     private companion object {
         const val TAG = "AutomaticUpdates"

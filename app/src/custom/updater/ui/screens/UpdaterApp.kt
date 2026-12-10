@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -22,8 +23,14 @@ fun UpdaterApp(model: UpdaterViewModel, onLeave: () -> Unit) {
     val screen by model.screen.collectAsStateWithLifecycle()
     val record by model.record.collectAsStateWithLifecycle()
     val dialog by model.dialog.collectAsStateWithLifecycle()
+    val pendingNotificationInstall by model.pendingNotificationInstall.collectAsStateWithLifecycle()
     val localZipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.inspectLocalPackage(uri)
+    }
+    LaunchedEffect(pendingNotificationInstall) {
+        val tag = pendingNotificationInstall ?: return@LaunchedEffect
+        settingsOpen = false
+        model.consumeNotificationInstall(tag)
     }
     BackHandler(enabled = settingsOpen) { settingsOpen = false }
     if (settingsOpen) {

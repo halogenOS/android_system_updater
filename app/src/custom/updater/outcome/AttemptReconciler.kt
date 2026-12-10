@@ -57,7 +57,7 @@ class AttemptReconciler(
 
     private suspend fun settle(judgment: Judgment) {
         val status = judgment.engineStatus
-        if (status != null && status != EngineStatus.UPDATED_NEED_REBOOT && records.record.value.scheduledNightRestart) {
+        if (status != null && status != EngineStatus.UPDATED_NEED_REBOOT && records.record.value.scheduledNightRestart != null) {
             automatic.cancelRestartTonight()
         }
         when (val outcome = judgment.outcome) {

@@ -6,6 +6,7 @@ package custom.updater.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
@@ -41,6 +43,7 @@ import custom.updater.ui.theme.motionSpec
 private val OuterRadius = 16.dp
 private val InnerRadius = 6.dp
 private val SegmentGap = 3.dp
+private const val DISABLED_ALPHA = 0.38f
 
 @Composable
 fun <T> SegmentedSetting(
@@ -49,9 +52,17 @@ fun <T> SegmentedSetting(
     options: List<Pair<T, String>>,
     chosen: T,
     onChoose: (T) -> Unit,
+    enabled: Boolean = true,
+    hint: String? = null,
 ) {
     val colors = LocalUpdaterColors.current
-    Column(Modifier.padding(top = 20.dp)) {
+    val reduced = LocalReducedMotion.current
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (enabled) 1f else DISABLED_ALPHA,
+        animationSpec = motionSpec(reduced, UpdaterMotion.PRESS_MILLIS, easing = LinearEasing),
+        label = "segmented setting alpha",
+    )
+    Column(Modifier.padding(top = 20.dp).alpha(contentAlpha)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon.vector, contentDescription = null, tint = colors.cardIcon, modifier = Modifier.size(20.dp))
             Text(name, style = UpdaterType.settingName, color = colors.cardText)
@@ -61,11 +72,20 @@ fun <T> SegmentedSetting(
                 Segment(
                     label = label,
                     chosen = value == chosen,
+                    enabled = enabled,
                     startRadius = if (index == 0) OuterRadius else InnerRadius,
                     endRadius = if (index == options.lastIndex) OuterRadius else InnerRadius,
                     onClick = { onChoose(value) },
                 )
             }
+        }
+        if (hint != null) {
+            Text(
+                hint,
+                style = UpdaterType.hint,
+                color = colors.cardMuted,
+                modifier = Modifier.padding(top = 8.dp),
+            )
         }
     }
 }
@@ -110,6 +130,7 @@ private fun shareWidth(available: Int, needed: List<Int>): List<Int> {
 private fun Segment(
     label: String,
     chosen: Boolean,
+    enabled: Boolean,
     startRadius: Dp,
     endRadius: Dp,
     onClick: () -> Unit,
@@ -129,8 +150,8 @@ private fun Segment(
         Modifier
             .defaultMinSize(minHeight = 48.dp)
             .background(background, RoundedCornerShape(topStart = start, topEnd = end, bottomEnd = end, bottomStart = start))
-            .selectable(selected = chosen, role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .selectable(selected = chosen, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(

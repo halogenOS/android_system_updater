@@ -13,6 +13,7 @@ import custom.updater.install.LocalInstallRequest
 import custom.updater.install.LocalResumeRequest
 import custom.updater.local.LocalOtaInspection
 import custom.updater.local.LocalOtaPackage
+import custom.updater.problem.UpdateProblem
 import custom.updater.record.CheckSchedule
 import custom.updater.record.InstallAttempt
 import custom.updater.record.InstallOrigin
@@ -22,6 +23,7 @@ import custom.updater.record.UpdaterRecord
 import custom.updater.release.InstallTarget
 import custom.updater.release.LocalPackageReason
 import custom.updater.release.OfferedRelease
+import custom.updater.release.ReleaseTag
 import custom.updater.release.UpdateChannel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +31,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -44,16 +47,25 @@ sealed interface UpdaterDialog {
     data class ConfirmLocalInstall(val target: InstallTarget.LocalPackage) : UpdaterDialog
 
     data class LocalPackageInvalid(val reason: LocalPackageReason) : UpdaterDialog
+
+    data class NotificationInstallChanged(val requestedTag: ReleaseTag, val replacement: OfferedRelease) : UpdaterDialog
+
+    data class NotificationInstallUnavailable(val requestedTag: ReleaseTag) : UpdaterDialog
+
+    data class NotificationCheckFailed(val problem: UpdateProblem) : UpdaterDialog
 }
 
 class UpdaterViewModel(private val updater: Updater) : ViewModel() {
     private val mutableDialog = MutableStateFlow<UpdaterDialog?>(null)
     private var inspectionJob: Job? = null
+    private var notificationInstallJob: Job? = null
     private var pendingLocalPackage: LocalOtaPackage? = null
 
     val dialog: StateFlow<UpdaterDialog?> = mutableDialog.asStateFlow()
 
     val record: StateFlow<UpdaterRecord> = updater.records.record
+
+    val pendingNotificationInstall: StateFlow<ReleaseTag?> = updater.pendingNotificationInstall
 
     private val installerView: StateFlow<InstallerView> = combine(
         updater.installer.session,
@@ -94,6 +106,31 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
             is InstallRequest.Busy -> UpdaterDialog.InstallBusy(request.reason)
             InstallRequest.NeedsMobileDataConsent -> UpdaterDialog.MobileDataConsent(release)
             InstallRequest.NeedsUnmeteredNetwork -> UpdaterDialog.WifiNeeded
+        }
+    }
+
+    fun consumeNotificationInstall(tag: ReleaseTag) {
+        if (!updater.consumePendingNotificationInstall(tag)) return
+        val offered = updater.checker.state.value.report?.offered
+        if (offered?.tag == tag) {
+            install(offered)
+            return
+        }
+        notificationInstallJob?.cancel()
+        notificationInstallJob = viewModelScope.launch {
+            if (updater.checker.state.value.stage == null) updater.checker.check()
+            val settled = updater.checker.state.first { it.stage == null }
+            val checkedOffer = settled.report?.offered
+            when {
+                checkedOffer?.tag == tag -> install(checkedOffer)
+                settled.failure != null && checkedOffer != null ->
+                    mutableDialog.value = UpdaterDialog.NotificationCheckFailed(settled.failure.problem)
+                settled.failure != null -> Unit
+                checkedOffer != null ->
+                    mutableDialog.value = UpdaterDialog.NotificationInstallChanged(tag, checkedOffer)
+                else ->
+                    mutableDialog.value = UpdaterDialog.NotificationInstallUnavailable(tag)
+            }
         }
     }
 
@@ -169,6 +206,10 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
 
     fun chooseChannel(channel: UpdateChannel) {
         viewModelScope.launch { updater.settings.chooseChannel(channel) }
+    }
+
+    fun setAutomaticUpdatesEnabled(enabled: Boolean) {
+        viewModelScope.launch { updater.settings.setAutomaticUpdatesEnabled(enabled) }
     }
 
     fun chooseCheckSchedule(schedule: CheckSchedule) {

@@ -33,6 +33,7 @@ data class PageFacts(
     val running: RunningBuild,
     val runningKind: BuildKind?,
     val channel: UpdateChannel,
+    val automaticUpdatesEnabled: Boolean,
     val checkSchedule: CheckSchedule,
 )
 
@@ -99,6 +100,7 @@ fun deriveMainScreen(
         running = system.named(runningTag),
         runningKind = runningTag?.kind,
         channel = record.channel,
+        automaticUpdatesEnabled = record.automaticUpdatesEnabled,
         checkSchedule = record.checkSchedule,
     )
     val session = installer.session
@@ -118,7 +120,7 @@ fun deriveMainScreen(
     }
     val localStop = installer.lastStop?.takeIf { it.target is InstallTarget.LocalPackage } ?: persistedLocalStop
     return when {
-        outcome is AttemptOutcome.ReadyToRestart -> MainScreen.Ready(facts, outcome.attempt, record.scheduledNightRestart)
+        outcome is AttemptOutcome.ReadyToRestart -> MainScreen.Ready(facts, outcome.attempt, record.scheduledNightRestart != null)
         installingTarget != null -> {
             val paused = session == null && attemptInEngine?.suspendedInEngine == true
             val publishedTag = installingTarget.publishedTag
@@ -142,7 +144,7 @@ fun deriveMainScreen(
             MainScreen.Available(
                 facts = facts,
                 release = report.offered,
-                installsTonight = record.scheduledNightInstallTag == report.offered.tag,
+                installsTonight = record.scheduledNightInstall?.tag == report.offered.tag,
                 stop = shownStop,
                 networkPause = installer.lastNetworkPause?.takeIf { it.release.tag == report.offered.tag }?.reason,
             )

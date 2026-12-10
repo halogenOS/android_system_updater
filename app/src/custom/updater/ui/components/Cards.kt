@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.draw.drawBehind
@@ -41,7 +42,13 @@ import custom.updater.ui.theme.UpdaterType
 val CardShape = RoundedCornerShape(24.dp)
 
 @Composable
-fun PlainCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+fun PlainCard(
+    title: String,
+    heading: Boolean = true,
+    headerModifier: Modifier = Modifier,
+    headerAction: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val colors = LocalUpdaterColors.current
     Column(
         Modifier
@@ -49,7 +56,19 @@ fun PlainCard(title: String, content: @Composable ColumnScope.() -> Unit) {
             .background(colors.cardBackground, CardShape)
             .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 22.dp),
     ) {
-        Text(title, style = UpdaterType.cardTitle, color = colors.cardText, modifier = Modifier.semantics { heading() })
+        Row(
+            headerModifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                style = UpdaterType.cardTitle,
+                color = colors.cardText,
+                modifier = Modifier.weight(1f).let { if (heading) it.semantics { heading() } else it },
+            )
+            headerAction?.invoke()
+        }
         content()
     }
 }

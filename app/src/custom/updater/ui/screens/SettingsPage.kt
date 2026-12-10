@@ -9,17 +9,23 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -48,6 +54,7 @@ private val ChoicesBottomPadding = 12.dp
 
 @Composable
 fun SettingsPage(record: UpdaterRecord, model: UpdaterViewModel, onBack: () -> Unit) {
+    val colors = LocalUpdaterColors.current
     UpdaterPage(
         title = stringResource(R.string.settings),
         backLabel = stringResource(R.string.back),
@@ -55,20 +62,38 @@ fun SettingsPage(record: UpdaterRecord, model: UpdaterViewModel, onBack: () -> U
         wideLayout = WideLayout.EVEN_COLUMNS,
         card = { ChannelCard(record.channel, model::chooseChannel) },
     ) {
-        PlainCard(stringResource(R.string.automatic_updates)) {
+        PlainCard(
+            title = stringResource(R.string.automatic_updates),
+            heading = false,
+            headerModifier = Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .toggleable(
+                    value = record.automaticUpdatesEnabled,
+                    role = Role.Switch,
+                    onValueChange = model::setAutomaticUpdatesEnabled,
+                ),
+            headerAction = {
+                Switch(
+                    checked = record.automaticUpdatesEnabled,
+                    onCheckedChange = null,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = colors.segmentOnText,
+                        checkedTrackColor = colors.segmentOnBackground,
+                        uncheckedThumbColor = colors.cardMuted,
+                        uncheckedTrackColor = colors.segmentBackground,
+                        uncheckedBorderColor = colors.cardMuted,
+                    ),
+                )
+            },
+        ) {
             SegmentedSetting(
                 name = stringResource(R.string.setting_checks),
                 icon = UpdaterIcon.CLOCK,
                 options = CheckSchedule.entries.map { it to stringResource(it.labelRes) },
                 chosen = record.checkSchedule,
                 onChoose = model::chooseCheckSchedule,
-            )
-            SegmentedSetting(
-                name = stringResource(R.string.setting_mobile_data),
-                icon = UpdaterIcon.SIGNAL,
-                options = MobileDataPolicy.entries.map { it to stringResource(it.labelRes) },
-                chosen = record.mobileDataPolicy,
-                onChoose = model::chooseMobileDataPolicy,
+                enabled = record.automaticUpdatesEnabled,
             )
             SegmentedSetting(
                 name = stringResource(R.string.setting_install_time),
@@ -76,6 +101,17 @@ fun SettingsPage(record: UpdaterRecord, model: UpdaterViewModel, onBack: () -> U
                 options = InstallSchedule.entries.map { it to stringResource(it.labelRes) },
                 chosen = record.installSchedule,
                 onChoose = model::chooseInstallSchedule,
+                enabled = record.automaticUpdatesEnabled,
+                hint = stringResource(R.string.install_at_night_hint),
+            )
+        }
+        PlainCard(stringResource(R.string.downloads_title)) {
+            SegmentedSetting(
+                name = stringResource(R.string.setting_mobile_data),
+                icon = UpdaterIcon.SIGNAL,
+                options = MobileDataPolicy.entries.map { it to stringResource(it.labelRes) },
+                chosen = record.mobileDataPolicy,
+                onChoose = model::chooseMobileDataPolicy,
             )
         }
     }
@@ -155,7 +191,6 @@ private val CheckSchedule.labelRes: Int
     get() = when (this) {
         CheckSchedule.DAILY -> R.string.checks_daily
         CheckSchedule.WEEKLY -> R.string.checks_weekly
-        CheckSchedule.OFF -> R.string.checks_off
     }
 
 private val MobileDataPolicy.labelRes: Int
@@ -167,6 +202,7 @@ private val MobileDataPolicy.labelRes: Int
 
 private val InstallSchedule.labelRes: Int
     get() = when (this) {
-        InstallSchedule.RIGHT_AWAY -> R.string.install_right_away
+        InstallSchedule.NOTIFY_ONLY -> R.string.install_notify_only
         InstallSchedule.AT_NIGHT -> R.string.install_at_night
+        InstallSchedule.RIGHT_AWAY -> R.string.install_right_away
     }

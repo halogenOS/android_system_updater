@@ -42,6 +42,10 @@ class UpdateCheckJobService : UpdaterJobService() {
     override suspend fun Updater.run(): Boolean = automatic.runScheduledCheck()
 }
 
+class ReconcileCheckJobService : UpdaterJobService() {
+    override suspend fun Updater.run(): Boolean = automatic.runReconcileCheck()
+}
+
 class NightInstallJobService : UpdaterJobService() {
     override suspend fun Updater.run(): Boolean = automatic.runNightInstall()
 }

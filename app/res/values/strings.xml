@@ -11,7 +11,7 @@
     <string name="settings_summary_channel_release">Release channel</string>
     <string name="settings_summary_checks_daily">daily checks</string>
     <string name="settings_summary_checks_weekly">weekly checks</string>
-    <string name="settings_summary_checks_off">automatic checks off</string>
+    <string name="settings_summary_automatic_off">automatic updates off</string>
     <string name="this_phone">Current build</string>
     <string name="notes_title">What\'s new</string>
     <string name="notes_number"><xliff:g id="number" example="2">%1$d</xliff:g>.</string>
@@ -112,14 +112,16 @@
     <string name="setting_checks">Checks</string>
     <string name="checks_daily">Daily</string>
     <string name="checks_weekly">Weekly</string>
-    <string name="checks_off">Off</string>
+    <string name="downloads_title">Downloads</string>
     <string name="setting_mobile_data">Download on mobile data</string>
     <string name="mobile_data_ask">Ask</string>
     <string name="mobile_data_always">Always</string>
     <string name="mobile_data_never">Never</string>
     <string name="setting_install_time">Install time</string>
+    <string name="install_notify_only">Notify only</string>
+    <string name="install_at_night">At night</string>
     <string name="install_right_away">Right away</string>
-    <string name="install_at_night">At night while charging</string>
+    <string name="install_at_night_hint">Night installs run while charging.</string>
 
     <string name="mobile_data_title">Download on mobile data?</string>
     <string name="mobile_data_text">This update is <xliff:g id="size" example="1.88 GB">%1$s</xliff:g>. Mobile data charges may apply.</string>
@@ -133,6 +135,10 @@
     <string name="busy_waits_for_restart">An update is already installed and ready to restart.</string>
     <string name="busy_previous_update_finishing">Finishing up the previous update. Try again in a moment.</string>
     <string name="busy_engine_not_connected">System update service isn\'t ready yet. Try again in a moment.</string>
+    <string name="notification_install_changed_title">Update changed</string>
+    <string name="notification_install_changed_text"><xliff:g id="previous" example="20261118.1447.7-tb">%1$s</xliff:g> is no longer the latest update. <xliff:g id="latest" example="20261119.0900.8-tb">%2$s</xliff:g> is now available.</string>
+    <string name="notification_install_unavailable_title">Update no longer available</string>
+    <string name="notification_install_unavailable_text"><xliff:g id="build" example="20261118.1447.7-tb">%1$s</xliff:g> is no longer available to install.</string>
 
     <string name="local_install_title">Install local update</string>
     <string name="local_install_summary">Select an update ZIP from storage</string>

@@ -68,6 +68,31 @@ fun UpdaterDialogContent(dialog: UpdaterDialog, model: UpdaterViewModel, openSet
             dismiss = null,
             onDismiss = model::dismissDialog,
         )
+        is UpdaterDialog.NotificationInstallChanged -> UpdaterAlert(
+            title = stringResource(R.string.notification_install_changed_title),
+            text = stringResource(
+                R.string.notification_install_changed_text,
+                dialog.requestedTag.text,
+                dialog.replacement.tag.text,
+            ),
+            confirm = stringResource(R.string.action_install) to { model.install(dialog.replacement) },
+            dismiss = stringResource(R.string.action_cancel) to model::dismissDialog,
+            onDismiss = model::dismissDialog,
+        )
+        is UpdaterDialog.NotificationInstallUnavailable -> UpdaterAlert(
+            title = stringResource(R.string.notification_install_unavailable_title),
+            text = stringResource(R.string.notification_install_unavailable_text, dialog.requestedTag.text),
+            confirm = stringResource(R.string.action_ok) to model::dismissDialog,
+            dismiss = null,
+            onDismiss = model::dismissDialog,
+        )
+        is UpdaterDialog.NotificationCheckFailed -> UpdaterAlert(
+            title = stringResource(R.string.check_failed),
+            text = LocalContext.current.formatProblem(dialog.problem),
+            confirm = stringResource(R.string.action_ok) to model::dismissDialog,
+            dismiss = null,
+            onDismiss = model::dismissDialog,
+        )
     }
 }
 

@@ -37,7 +37,11 @@ private fun thisPhoneRow(facts: PageFacts) = GroupRow.Fact(UpdaterIcon.PHONE, st
 private fun settingsRow(facts: PageFacts, openSettings: () -> Unit) = GroupRow.Link(
     icon = UpdaterIcon.TUNE,
     title = stringResource(R.string.settings),
-    summary = LocalContext.current.formatSettingsSummary(facts.channel, facts.checkSchedule),
+    summary = LocalContext.current.formatSettingsSummary(
+        facts.channel,
+        facts.automaticUpdatesEnabled,
+        facts.checkSchedule,
+    ),
     onClick = openSettings,
 )
 

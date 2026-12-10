@@ -21,9 +21,18 @@ class SettingsEditor(
         checker.check()
     }
 
+    suspend fun setAutomaticUpdatesEnabled(enabled: Boolean) {
+        val record = records.update { it.copy(automaticUpdatesEnabled = enabled) }
+        jobs.scheduleChecks(record.automaticUpdatesEnabled, record.checkSchedule)
+        if (!enabled) {
+            automatic.cancelAutomaticInstallTonight()
+            automatic.cancelAutomaticRestartTonight()
+        }
+    }
+
     suspend fun chooseCheckSchedule(schedule: CheckSchedule) {
-        records.update { it.copy(checkSchedule = schedule) }
-        jobs.scheduleChecks(schedule)
+        val record = records.update { it.copy(checkSchedule = schedule) }
+        jobs.scheduleChecks(record.automaticUpdatesEnabled, record.checkSchedule)
     }
 
     suspend fun chooseMobileDataPolicy(policy: MobileDataPolicy) {
@@ -33,5 +42,6 @@ class SettingsEditor(
 
     suspend fun chooseInstallSchedule(schedule: InstallSchedule) {
         records.update { it.copy(installSchedule = schedule) }
+        if (schedule != InstallSchedule.AT_NIGHT) automatic.cancelAutomaticInstallTonight()
     }
 }

@@ -30,6 +30,7 @@ import custom.updater.record.InstallAttempt
 import custom.updater.record.InstallOrigin
 import custom.updater.record.RecordStore
 import custom.updater.release.InstallTarget
+import custom.updater.release.ReleaseTag
 import custom.updater.release.SystemBuild
 import custom.updater.schedule.AutomaticUpdates
 import custom.updater.schedule.SettingsEditor
@@ -42,6 +43,9 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 class Updater(context: Context, val scope: CoroutineScope) {
@@ -88,13 +92,25 @@ class Updater(context: Context, val scope: CoroutineScope) {
         events = AppAttemptEvents(),
     )
 
+    private val mutablePendingNotificationInstall = MutableStateFlow<ReleaseTag?>(null)
+    val pendingNotificationInstall: StateFlow<ReleaseTag?> = mutablePendingNotificationInstall.asStateFlow()
+
     fun start() {
         engine.start()
         installer.start()
         reconciler.start()
-        jobs.scheduleChecks(records.record.value.checkSchedule)
+        val record = records.record.value
+        jobs.scheduleChecks(record.automaticUpdatesEnabled, record.checkSchedule)
         scope.launch { automatic.restoreInstallTonight() }
     }
+
+    fun requestInstallFromNotification(tag: ReleaseTag) {
+        notifications.clearStatus()
+        mutablePendingNotificationInstall.value = tag
+    }
+
+    fun consumePendingNotificationInstall(tag: ReleaseTag): Boolean =
+        mutablePendingNotificationInstall.compareAndSet(tag, null)
 
     suspend fun inspectLocalPackage(uri: Uri): LocalOtaInspection = localInspector.inspect(uri)
 
@@ -106,14 +122,20 @@ class Updater(context: Context, val scope: CoroutineScope) {
 
         override fun onApplied(target: InstallTarget, origin: InstallOrigin?) {
             notifications.showReadyToRestart(target)
-            if (origin == InstallOrigin.NIGHT) scope.launch { automatic.restartTonight() }
+            val restartOrigin = origin?.nightScheduleOrigin ?: return
+            if (restartOrigin.isPermitted(records.record.value.automaticUpdatesEnabled)) {
+                scope.launch { automatic.restartTonight(restartOrigin) }
+            }
         }
 
         override fun onStopped(target: InstallTarget, problem: UpdateProblem) = notifications.showStopped(target, problem)
 
         override fun onPausedForNetwork(pause: NetworkPause, origin: InstallOrigin?) {
-            if (origin == InstallOrigin.NIGHT) {
-                scope.launch { automatic.installTonight(pause.release) }
+            val retryOrigin = origin?.nightScheduleOrigin
+            if (retryOrigin != null) {
+                if (retryOrigin.isPermitted(records.record.value.automaticUpdatesEnabled)) {
+                    scope.launch { automatic.installTonight(pause.release, retryOrigin) }
+                }
             } else {
                 notifications.showPausedForNetwork(pause.reason)
             }

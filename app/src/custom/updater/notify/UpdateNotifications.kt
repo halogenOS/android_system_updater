@@ -20,6 +20,7 @@ import custom.updater.release.OfferedRelease
 import custom.updater.text.formatLocalProblem
 import custom.updater.text.formatProblem
 import custom.updater.text.labelRes
+import custom.updater.ui.NotificationInstallActivity
 import custom.updater.ui.UpdaterActivity
 
 data class InstallProgressShown(
@@ -63,13 +64,31 @@ class UpdateNotifications(private val context: Context) {
     fun showInstallProgress(shown: InstallProgressShown) =
         manager.notify(Shown.INSTALL_PROGRESS.id, buildInstallProgress(shown))
 
-    fun showAvailable(release: OfferedRelease, installsTonight: Boolean) = showStatus(
-        title = context.getString(R.string.state_available),
-        text = context.getString(
-            if (installsTonight) R.string.notification_available_tonight_text else R.string.notification_available_text,
-            release.tag.text,
-        ),
-    )
+    fun showAvailable(release: OfferedRelease, installsTonight: Boolean, canInstall: Boolean) {
+        val notification = statusBuilder(
+            title = context.getString(R.string.state_available),
+            text = context.getString(
+                if (installsTonight) R.string.notification_available_tonight_text else R.string.notification_available_text,
+                release.tag.text,
+            ),
+        )
+        if (canInstall && !installsTonight) {
+            val installIntent = PendingIntent.getActivity(
+                context,
+                INSTALL_ACTION_REQUEST_CODE,
+                NotificationInstallActivity.createIntent(context, release.tag),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            notification.addAction(
+                Notification.Action.Builder(
+                    null,
+                    context.getString(R.string.action_install),
+                    installIntent,
+                ).build(),
+            )
+        }
+        manager.notify(Shown.STATUS.id, notification.build())
+    }
 
     fun showReadyToRestart(target: InstallTarget) = showStatus(
         title = context.getString(R.string.state_ready),
@@ -107,17 +126,16 @@ class UpdateNotifications(private val context: Context) {
     fun clearStatus() = manager.cancel(Shown.STATUS.id)
 
     private fun showStatus(title: String, text: String) {
-        manager.notify(
-            Shown.STATUS.id,
-            builder(NotificationChannelKind.UPDATE_STATUS)
-                .setContentTitle(title)
-                .setContentText(text)
-                .setStyle(Notification.BigTextStyle().bigText(text))
-                .setOnlyAlertOnce(true)
-                .setAutoCancel(true)
-                .build(),
-        )
+        manager.notify(Shown.STATUS.id, statusBuilder(title, text).build())
     }
+
+    private fun statusBuilder(title: String, text: String): Notification.Builder =
+        builder(NotificationChannelKind.UPDATE_STATUS)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
 
     private fun describeProgress(shown: InstallProgressShown): String? = when {
         shown.retrying -> context.getString(R.string.retrying)
@@ -139,5 +157,6 @@ class UpdateNotifications(private val context: Context) {
 
     private companion object {
         const val PERCENT_MAX = 100
+        const val INSTALL_ACTION_REQUEST_CODE = 1
     }
 }
