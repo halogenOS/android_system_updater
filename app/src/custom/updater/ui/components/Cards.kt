@@ -3,6 +3,12 @@
 
 package custom.updater.ui.components
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,25 +27,45 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import custom.updater.R
 import custom.updater.ui.theme.LocalUpdaterColors
 import custom.updater.ui.theme.UpdaterType
+import java.util.Locale
+
+private const val TAG = "Cards"
 
 val CardShape = RoundedCornerShape(24.dp)
+
+@Composable
+private fun CardSurface(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(LocalUpdaterColors.current.cardBackground, CardShape)
+            .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 22.dp),
+        content = content,
+    )
+}
 
 @Composable
 fun PlainCard(
@@ -50,12 +76,7 @@ fun PlainCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalUpdaterColors.current
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(colors.cardBackground, CardShape)
-            .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 22.dp),
-    ) {
+    CardSurface {
         Row(
             headerModifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -75,40 +96,71 @@ fun PlainCard(
 
 @Composable
 fun NotesCard(title: String, notes: String) {
-    val blocks = remember(notes) { readReleaseNotes(notes) }
+    val blocks = remember(notes) { parseMarkdown(notes) }
     if (blocks.isEmpty()) return
-    PlainCard(title) { NotesBlocks(blocks, gapAboveFirst = true) }
+    PlainCard(title) { MarkdownBlocks(blocks, gapAboveFirst = true, clickableLinks = false) }
 }
 
-private val NotesBlock.gapAbove: Dp
+@Composable
+fun MarkdownCard(blocks: List<MarkdownBlock>) {
+    if (blocks.isEmpty()) return
+    CardSurface {
+        MarkdownBlocks(blocks, gapAboveFirst = false, clickableLinks = true)
+    }
+}
+
+private val MarkdownBlock.gapAbove: Dp
     get() = when (this) {
-        is NotesBlock.Heading, NotesBlock.Rule -> 18.dp
-        is NotesBlock.Paragraph, is NotesBlock.Bullets, is NotesBlock.Numbered, is NotesBlock.CodeBlock, is NotesBlock.Quote -> 10.dp
+        is MarkdownBlock.Heading -> when (rank) {
+            HeadingRank.TITLE, HeadingRank.SECTION -> 18.dp
+            HeadingRank.SUBSECTION -> 14.dp
+        }
+        MarkdownBlock.Rule -> 18.dp
+        is MarkdownBlock.Paragraph,
+        is MarkdownBlock.Bullets,
+        is MarkdownBlock.Numbered,
+        is MarkdownBlock.CodeBlock,
+        is MarkdownBlock.Quote,
+        -> 10.dp
     }
 
 @Composable
-private fun NotesBlocks(blocks: List<NotesBlock>, gapAboveFirst: Boolean) {
+private fun MarkdownBlocks(
+    blocks: List<MarkdownBlock>,
+    gapAboveFirst: Boolean,
+    clickableLinks: Boolean = false,
+) {
     blocks.forEachIndexed { index, block ->
         val gap = if (index == 0 && !gapAboveFirst) 0.dp else block.gapAbove
-        NotesBlockLayout(block, Modifier.padding(top = gap))
+        MarkdownBlockLayout(block, Modifier.padding(top = gap), clickableLinks)
     }
 }
 
 @Composable
-private fun NotesBlockLayout(block: NotesBlock, modifier: Modifier) {
+private fun MarkdownBlockLayout(
+    block: MarkdownBlock,
+    modifier: Modifier,
+    clickableLinks: Boolean = false,
+) {
     val colors = LocalUpdaterColors.current
     when (block) {
-        is NotesBlock.Heading -> NotesText(
+        is MarkdownBlock.Heading -> MarkdownText(
             block.text,
             style = when (block.rank) {
-                HeadingRank.TITLE -> UpdaterType.notesTitle
-                HeadingRank.SECTION -> UpdaterType.notesSection
+                HeadingRank.TITLE -> UpdaterType.cardTitle
+                HeadingRank.SECTION -> UpdaterType.notesTitle
+                HeadingRank.SUBSECTION -> UpdaterType.notesSection
             },
             modifier = modifier.semantics { heading() },
+            clickableLinks = clickableLinks,
         )
-        is NotesBlock.Paragraph -> NotesText(block.text, modifier = modifier)
-        is NotesBlock.Bullets -> NotesList(block.items, modifier) { NotesBullet() }
-        is NotesBlock.Numbered -> NotesList(block.items, modifier) { index ->
+        is MarkdownBlock.Paragraph -> MarkdownText(
+            block.text,
+            modifier = modifier,
+            clickableLinks = clickableLinks,
+        )
+        is MarkdownBlock.Bullets -> MarkdownList(block.items, modifier, clickableLinks) { MarkdownBullet() }
+        is MarkdownBlock.Numbered -> MarkdownList(block.items, modifier, clickableLinks) { index ->
             Text(
                 stringResource(R.string.notes_number, block.firstNumber + index),
                 style = UpdaterType.body,
@@ -116,7 +168,7 @@ private fun NotesBlockLayout(block: NotesBlock, modifier: Modifier) {
                 modifier = Modifier.padding(end = 8.dp),
             )
         }
-        is NotesBlock.CodeBlock -> Text(
+        is MarkdownBlock.CodeBlock -> Text(
             block.text,
             style = UpdaterType.body.copy(fontFamily = FontFamily.Monospace),
             color = colors.cardText,
@@ -125,31 +177,36 @@ private fun NotesBlockLayout(block: NotesBlock, modifier: Modifier) {
                 .background(colors.cardPress, RoundedCornerShape(8.dp))
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         )
-        is NotesBlock.Quote -> Column(
+        is MarkdownBlock.Quote -> Column(
             modifier
                 .drawBehind { drawRect(colors.cardPress, size = Size(3.dp.toPx(), size.height)) }
                 .padding(start = 14.dp),
         ) {
-            NotesBlocks(block.blocks, gapAboveFirst = false)
+            MarkdownBlocks(block.blocks, gapAboveFirst = false, clickableLinks = clickableLinks)
         }
-        NotesBlock.Rule -> HorizontalDivider(modifier, color = colors.cardPress)
+        MarkdownBlock.Rule -> HorizontalDivider(modifier, color = colors.cardPress)
     }
 }
 
 @Composable
-private fun NotesList(items: List<List<NotesBlock>>, modifier: Modifier, marker: @Composable (index: Int) -> Unit) {
+private fun MarkdownList(
+    items: List<List<MarkdownBlock>>,
+    modifier: Modifier,
+    clickableLinks: Boolean = false,
+    marker: @Composable (index: Int) -> Unit,
+) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items.forEachIndexed { index, item ->
             Row {
                 marker(index)
-                Column { NotesBlocks(item, gapAboveFirst = false) }
+                Column { MarkdownBlocks(item, gapAboveFirst = false, clickableLinks = clickableLinks) }
             }
         }
     }
 }
 
 @Composable
-private fun NotesBullet() {
+private fun MarkdownBullet() {
     Box(
         Modifier
             .padding(start = 4.dp, top = 9.dp, end = 12.dp)
@@ -159,24 +216,86 @@ private fun NotesBullet() {
 }
 
 @Composable
-private fun NotesText(parts: List<NotesInline>, modifier: Modifier = Modifier, style: TextStyle = UpdaterType.body) {
+private fun MarkdownText(
+    parts: List<MarkdownInline>,
+    modifier: Modifier = Modifier,
+    style: TextStyle = UpdaterType.body,
+    clickableLinks: Boolean = false,
+) {
     val colors = LocalUpdaterColors.current
-    val text = remember(parts, colors.cardPress) {
-        buildAnnotatedString { appendNotes(parts, codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = colors.cardPress)) }
+    val context = LocalContext.current
+    val text = remember(parts, colors.cardPress, colors.cardIcon, context, clickableLinks) {
+        buildAnnotatedString {
+            appendMarkdown(
+                parts = parts,
+                codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = colors.cardPress),
+                linkColor = colors.cardIcon,
+                clickableLinks = clickableLinks,
+                onOpenLink = { openExternalLink(context, it) },
+            )
+        }
     }
     Text(text, style = style, color = colors.cardText, modifier = modifier)
 }
 
-private fun AnnotatedString.Builder.appendNotes(parts: List<NotesInline>, codeStyle: SpanStyle) {
+private fun AnnotatedString.Builder.appendMarkdown(
+    parts: List<MarkdownInline>,
+    codeStyle: SpanStyle,
+    linkColor: Color,
+    clickableLinks: Boolean = false,
+    onOpenLink: (String) -> Unit,
+) {
     parts.forEach { part ->
         when (part) {
-            is NotesInline.Plain -> append(part.text)
-            is NotesInline.Strong -> withStyle(SpanStyle(fontWeight = UpdaterType.notesStrong)) { appendNotes(part.parts, codeStyle) }
-            is NotesInline.Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendNotes(part.parts, codeStyle) }
-            is NotesInline.Code -> withStyle(codeStyle) { append(part.text) }
-            is NotesInline.Link -> appendNotes(part.label, codeStyle)
-            NotesInline.LineBreak -> append('\n')
+            is MarkdownInline.Plain -> append(part.text)
+            is MarkdownInline.Strong -> withStyle(SpanStyle(fontWeight = UpdaterType.notesStrong)) {
+                appendMarkdown(part.parts, codeStyle, linkColor, clickableLinks, onOpenLink)
+            }
+            is MarkdownInline.Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                appendMarkdown(part.parts, codeStyle, linkColor, clickableLinks, onOpenLink)
+            }
+            is MarkdownInline.Code -> withStyle(codeStyle) { append(part.text) }
+            is MarkdownInline.Link -> {
+                val safeUrl = if (clickableLinks) safeLinkDestination(part.destination) else null
+                if (safeUrl != null) {
+                    val link = LinkAnnotation.Url(
+                        url = safeUrl,
+                        styles = TextLinkStyles(
+                            style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+                        ),
+                        linkInteractionListener = { onOpenLink(safeUrl) },
+                    )
+                    withLink(link) { appendMarkdown(part.label, codeStyle, linkColor, clickableLinks, onOpenLink) }
+                } else {
+                    appendMarkdown(part.label, codeStyle, linkColor, clickableLinks, onOpenLink)
+                }
+            }
+            MarkdownInline.LineBreak -> append('\n')
         }
+    }
+}
+
+private fun safeLinkDestination(destination: String): String? {
+    val trimmed = destination.trim()
+    if (trimmed.isEmpty()) return null
+    val uri = Uri.parse(trimmed)
+    return when (uri.scheme?.lowercase(Locale.ROOT)) {
+        "https" -> trimmed.takeUnless { uri.host.isNullOrBlank() }
+        "mailto" -> trimmed.takeUnless { uri.schemeSpecificPart.isNullOrBlank() }
+        else -> null
+    }
+}
+
+private fun openExternalLink(context: Context, url: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+        if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        context.startActivity(intent)
+    } catch (missing: ActivityNotFoundException) {
+        Log.w(TAG, "No activity available to open link", missing)
+    } catch (refused: SecurityException) {
+        Log.w(TAG, "Permission refused opening link", refused)
     }
 }
 

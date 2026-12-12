@@ -122,6 +122,8 @@
     <string name="install_at_night">At night</string>
     <string name="install_right_away">Right away</string>
     <string name="install_at_night_hint">Night installs run while charging.</string>
+    <string name="privacy_policy_title">Privacy policy</string>
+    <string name="privacy_policy_summary">How updates use the network and storage</string>
 
     <string name="mobile_data_title">Download on mobile data?</string>
     <string name="mobile_data_text">This update is <xliff:g id="size" example="1.88 GB">%1$s</xliff:g>. Mobile data charges may apply.</string>

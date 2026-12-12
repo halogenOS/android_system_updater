@@ -25,77 +25,93 @@ import org.commonmark.node.Text
 import org.commonmark.node.ThematicBreak
 import org.commonmark.parser.Parser
 
-sealed interface NotesInline {
-    data class Plain(val text: String) : NotesInline
+sealed interface MarkdownInline {
+    data class Plain(val text: String) : MarkdownInline
 
-    data class Strong(val parts: List<NotesInline>) : NotesInline
+    data class Strong(val parts: List<MarkdownInline>) : MarkdownInline
 
-    data class Emphasis(val parts: List<NotesInline>) : NotesInline
+    data class Emphasis(val parts: List<MarkdownInline>) : MarkdownInline
 
-    data class Code(val text: String) : NotesInline
+    data class Code(val text: String) : MarkdownInline
 
-    data class Link(val label: List<NotesInline>) : NotesInline
+    data class Link(val label: List<MarkdownInline>, val destination: String) : MarkdownInline
 
-    data object LineBreak : NotesInline
+    data object LineBreak : MarkdownInline
 }
 
 enum class HeadingRank {
     TITLE,
     SECTION,
+    SUBSECTION,
 }
 
-sealed interface NotesBlock {
-    data class Heading(val rank: HeadingRank, val text: List<NotesInline>) : NotesBlock
+sealed interface MarkdownBlock {
+    data class Heading(val rank: HeadingRank, val text: List<MarkdownInline>) : MarkdownBlock
 
-    data class Paragraph(val text: List<NotesInline>) : NotesBlock
+    data class Paragraph(val text: List<MarkdownInline>) : MarkdownBlock
 
-    data class Bullets(val items: List<List<NotesBlock>>) : NotesBlock
+    data class Bullets(val items: List<List<MarkdownBlock>>) : MarkdownBlock
 
-    data class Numbered(val firstNumber: Int, val items: List<List<NotesBlock>>) : NotesBlock
+    data class Numbered(val firstNumber: Int, val items: List<List<MarkdownBlock>>) : MarkdownBlock
 
-    data class CodeBlock(val text: String) : NotesBlock
+    data class CodeBlock(val text: String) : MarkdownBlock
 
-    data class Quote(val blocks: List<NotesBlock>) : NotesBlock
+    data class Quote(val blocks: List<MarkdownBlock>) : MarkdownBlock
 
-    data object Rule : NotesBlock
+    data object Rule : MarkdownBlock
 }
 
-private val notesParser: Parser = Parser.builder().build()
+private val markdownParser: Parser = Parser.builder().build()
 
-fun readReleaseNotes(notes: String): List<NotesBlock> = notesParser.parse(notes).childBlocks()
+fun parseMarkdown(markdown: String): List<MarkdownBlock> = markdownParser.parse(markdown).childBlocks()
 
 private val Node.children: Sequence<Node>
     get() = generateSequence(firstChild) { it.next }
 
-private fun Node.childBlocks(): List<NotesBlock> = children.flatMap { it.toNotesBlocks() }.toList()
+private fun Node.childBlocks(): List<MarkdownBlock> = children.flatMap { it.toMarkdownBlocks() }.toList()
 
-private fun Node.listItems(): List<List<NotesBlock>> = children.map { it.childBlocks() }.toList()
+private fun Node.listItems(): List<List<MarkdownBlock>> = children.map { it.childBlocks() }.toList()
 
-private fun Node.toNotesBlocks(): List<NotesBlock> = when (this) {
-    is Heading -> listOf(NotesBlock.Heading(if (level == 1) HeadingRank.TITLE else HeadingRank.SECTION, childInlines()))
-    is Paragraph -> listOf(NotesBlock.Paragraph(childInlines()))
-    is BulletList -> listOf(NotesBlock.Bullets(listItems()))
-    is OrderedList -> listOf(NotesBlock.Numbered(requireNotNull(markerStartNumber), listItems()))
-    is FencedCodeBlock -> listOf(NotesBlock.CodeBlock(literal.removeSuffix("\n")))
-    is IndentedCodeBlock -> listOf(NotesBlock.CodeBlock(literal.removeSuffix("\n")))
-    is HtmlBlock -> listOf(NotesBlock.Paragraph(listOf(NotesInline.Plain(literal.removeSuffix("\n")))))
-    is BlockQuote -> listOf(NotesBlock.Quote(childBlocks()))
-    is ThematicBreak -> listOf(NotesBlock.Rule)
+private fun String.isHtmlComment(): Boolean {
+    val trimmed = trim()
+    return trimmed.length >= 7 && trimmed.startsWith("<!--") && trimmed.endsWith("-->")
+}
+
+private fun headingRank(level: Int): HeadingRank = when {
+    level <= 1 -> HeadingRank.TITLE
+    level == 2 -> HeadingRank.SECTION
+    else -> HeadingRank.SUBSECTION
+}
+
+private fun Node.toMarkdownBlocks(): List<MarkdownBlock> = when (this) {
+    is Heading -> listOf(MarkdownBlock.Heading(headingRank(level), childInlines()))
+    is Paragraph -> listOf(MarkdownBlock.Paragraph(childInlines()))
+    is BulletList -> listOf(MarkdownBlock.Bullets(listItems()))
+    is OrderedList -> listOf(MarkdownBlock.Numbered(requireNotNull(markerStartNumber), listItems()))
+    is FencedCodeBlock -> listOf(MarkdownBlock.CodeBlock(literal.removeSuffix("\n")))
+    is IndentedCodeBlock -> listOf(MarkdownBlock.CodeBlock(literal.removeSuffix("\n")))
+    is HtmlBlock -> if (literal.isHtmlComment()) {
+        emptyList()
+    } else {
+        listOf(MarkdownBlock.Paragraph(listOf(MarkdownInline.Plain(literal.removeSuffix("\n")))))
+    }
+    is BlockQuote -> listOf(MarkdownBlock.Quote(childBlocks()))
+    is ThematicBreak -> listOf(MarkdownBlock.Rule)
     is LinkReferenceDefinition -> emptyList()
     else -> childBlocks()
 }
 
-private fun Node.childInlines(): List<NotesInline> = children.flatMap { it.toNotesInlines() }.toList()
+private fun Node.childInlines(): List<MarkdownInline> = children.flatMap { it.toMarkdownInlines() }.toList()
 
-private fun Node.toNotesInlines(): List<NotesInline> = when (this) {
-    is Text -> listOf(NotesInline.Plain(literal))
-    is StrongEmphasis -> listOf(NotesInline.Strong(childInlines()))
-    is Emphasis -> listOf(NotesInline.Emphasis(childInlines()))
-    is Code -> listOf(NotesInline.Code(literal))
-    is Link -> listOf(NotesInline.Link(childInlines()))
+private fun Node.toMarkdownInlines(): List<MarkdownInline> = when (this) {
+    is Text -> listOf(MarkdownInline.Plain(literal))
+    is StrongEmphasis -> listOf(MarkdownInline.Strong(childInlines()))
+    is Emphasis -> listOf(MarkdownInline.Emphasis(childInlines()))
+    is Code -> listOf(MarkdownInline.Code(literal))
+    is Link -> listOf(MarkdownInline.Link(childInlines(), destination.orEmpty()))
     is Image -> childInlines()
-    is SoftLineBreak -> listOf(NotesInline.Plain(" "))
-    is HardLineBreak -> listOf(NotesInline.LineBreak)
-    is HtmlInline -> listOf(NotesInline.Plain(literal))
+    is SoftLineBreak -> listOf(MarkdownInline.Plain(" "))
+    is HardLineBreak -> listOf(MarkdownInline.LineBreak)
+    is HtmlInline -> if (literal.isHtmlComment()) emptyList() else listOf(MarkdownInline.Plain(literal))
     else -> childInlines()
 }

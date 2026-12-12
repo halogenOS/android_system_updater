@@ -39,8 +39,10 @@ import custom.updater.record.UpdaterRecord
 import custom.updater.release.UpdateChannel
 import custom.updater.ui.UpdaterViewModel
 import custom.updater.ui.components.FillingCard
+import custom.updater.ui.components.GroupRow
 import custom.updater.ui.components.LocalVesselTone
 import custom.updater.ui.components.PlainCard
+import custom.updater.ui.components.RowGroup
 import custom.updater.ui.components.SegmentedSetting
 import custom.updater.ui.components.UpdaterIcon
 import custom.updater.ui.components.UpdaterPage
@@ -57,6 +59,7 @@ fun SettingsPage(
     record: UpdaterRecord,
     supportsInAppUpdates: Boolean,
     model: UpdaterViewModel,
+    onOpenPrivacyPolicy: (() -> Unit)?,
     onBack: () -> Unit,
 ) {
     val colors = LocalUpdaterColors.current
@@ -121,6 +124,18 @@ fun SettingsPage(
                 onChoose = model::chooseMobileDataPolicy,
                 enabled = supportsInAppUpdates,
                 hint = stringResource(R.string.in_app_updates_unavailable_settings_hint).takeUnless { supportsInAppUpdates },
+            )
+        }
+        if (onOpenPrivacyPolicy != null) {
+            RowGroup(
+                listOf(
+                    GroupRow.Link(
+                        icon = UpdaterIcon.SHIELD,
+                        title = stringResource(R.string.privacy_policy_title),
+                        summary = stringResource(R.string.privacy_policy_summary),
+                        onClick = onOpenPrivacyPolicy,
+                    ),
+                ),
             )
         }
     }

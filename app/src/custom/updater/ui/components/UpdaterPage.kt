@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import custom.updater.ui.theme.LocalUpdaterColors
 import custom.updater.ui.theme.UpdaterType
@@ -64,6 +65,98 @@ fun UpdaterPage(
     card: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    PageScaffold(title, backLabel, onBack) { wide, bottomInset ->
+        when {
+            !wide -> Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Column(
+                    Modifier
+                        .widthIn(max = SingleColumnMaxWidth)
+                        .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp + bottomInset),
+                    verticalArrangement = Arrangement.spacedBy(ItemGap),
+                ) {
+                    card()
+                    content()
+                }
+            }
+            wideLayout == WideLayout.STICKY_CARD -> Row(
+                Modifier.fillMaxSize().padding(horizontal = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
+            ) {
+                Column(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .widthIn(max = 440.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 8.dp, bottom = 40.dp + bottomInset),
+                ) { card() }
+                Column(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .widthIn(max = 480.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 8.dp, bottom = 40.dp + bottomInset),
+                    verticalArrangement = Arrangement.spacedBy(ItemGap),
+                    content = content,
+                )
+            }
+            else -> Row(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 40.dp + bottomInset),
+                horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Box(Modifier.weight(1f, fill = false).widthIn(max = 440.dp)) { card() }
+                Column(
+                    Modifier.weight(1f, fill = false).widthIn(max = 440.dp),
+                    verticalArrangement = Arrangement.spacedBy(ItemGap),
+                    content = content,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun UpdaterDocumentPage(
+    title: String,
+    backLabel: String,
+    onBack: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    PageScaffold(title, backLabel, onBack) { wide, bottomInset ->
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(
+                Modifier
+                    .widthIn(max = SingleColumnMaxWidth)
+                    .fillMaxWidth()
+                    .padding(
+                        start = if (wide) 24.dp else 16.dp,
+                        end = if (wide) 24.dp else 16.dp,
+                        top = if (wide) 8.dp else 4.dp,
+                        bottom = (if (wide) 40.dp else 32.dp) + bottomInset,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(ItemGap),
+                content = content,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PageScaffold(
+    title: String,
+    backLabel: String,
+    onBack: () -> Unit,
+    body: @Composable (wide: Boolean, bottomInset: Dp) -> Unit,
+) {
     val colors = LocalUpdaterColors.current
     val bottomInset = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom).asPaddingValues().calculateBottomPadding()
     BoxWithConstraints(
@@ -75,58 +168,7 @@ fun UpdaterPage(
         val wide = maxWidth >= TwoColumnWidth
         Column(Modifier.fillMaxSize()) {
             TopBar(title, backLabel, onBack, wide)
-            when {
-                !wide -> Column(
-                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Column(
-                        Modifier
-                            .widthIn(max = SingleColumnMaxWidth)
-                            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp + bottomInset),
-                        verticalArrangement = Arrangement.spacedBy(ItemGap),
-                    ) {
-                        card()
-                        content()
-                    }
-                }
-                wideLayout == WideLayout.STICKY_CARD -> Row(
-                    Modifier.fillMaxSize().padding(horizontal = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
-                ) {
-                    Column(
-                        Modifier
-                            .weight(1f, fill = false)
-                            .widthIn(max = 440.dp)
-                            .verticalScroll(rememberScrollState())
-                            .padding(top = 8.dp, bottom = 40.dp + bottomInset),
-                    ) { card() }
-                    Column(
-                        Modifier
-                            .weight(1f, fill = false)
-                            .widthIn(max = 480.dp)
-                            .verticalScroll(rememberScrollState())
-                            .padding(top = 8.dp, bottom = 40.dp + bottomInset),
-                        verticalArrangement = Arrangement.spacedBy(ItemGap),
-                        content = content,
-                    )
-                }
-                else -> Row(
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 40.dp + bottomInset),
-                    horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Box(Modifier.weight(1f, fill = false).widthIn(max = 440.dp)) { card() }
-                    Column(
-                        Modifier.weight(1f, fill = false).widthIn(max = 440.dp),
-                        verticalArrangement = Arrangement.spacedBy(ItemGap),
-                        content = content,
-                    )
-                }
-            }
+            body(wide, bottomInset)
         }
     }
 }

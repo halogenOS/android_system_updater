@@ -6,6 +6,7 @@ package custom.updater.ui
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import custom.updater.app.PrivacyPolicyState
 import custom.updater.app.Updater
 import custom.updater.install.InstallCannotStart
 import custom.updater.install.InstallRequest
@@ -66,6 +67,8 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
     val record: StateFlow<UpdaterRecord> = updater.records.record
 
     val pendingNotificationInstall: StateFlow<ReleaseTag?> = updater.pendingNotificationInstall
+
+    val privacyPolicy: StateFlow<PrivacyPolicyState> = updater.privacyPolicy
 
     private val installerView: StateFlow<InstallerView> = combine(
         updater.installer.session,

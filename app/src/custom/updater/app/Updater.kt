@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 class Updater(context: Context, val scope: CoroutineScope) {
+    private val appContext = context.applicationContext
     val system = readSystemBuild(context)
     val records = RecordStore(
         file = AtomicFile(File(context.createDeviceProtectedStorageContext().filesDir, RECORD_FILE_NAME)),
@@ -97,6 +98,9 @@ class Updater(context: Context, val scope: CoroutineScope) {
     private val mutablePendingNotificationInstall = MutableStateFlow<ReleaseTag?>(null)
     val pendingNotificationInstall: StateFlow<ReleaseTag?> = mutablePendingNotificationInstall.asStateFlow()
 
+    private val mutablePrivacyPolicy = MutableStateFlow<PrivacyPolicyState>(PrivacyPolicyState.Loading)
+    val privacyPolicy: StateFlow<PrivacyPolicyState> = mutablePrivacyPolicy.asStateFlow()
+
     fun start() {
         engine.start()
         installer.start()
@@ -104,6 +108,7 @@ class Updater(context: Context, val scope: CoroutineScope) {
         val record = records.record.value
         jobs.scheduleChecks(record.automaticUpdatesEnabled, record.checkSchedule)
         scope.launch { automatic.restoreInstallTonight() }
+        scope.launch { mutablePrivacyPolicy.value = loadPrivacyPolicy(appContext, Dispatchers.IO) }
     }
 
     fun requestInstallFromNotification(tag: ReleaseTag) {
