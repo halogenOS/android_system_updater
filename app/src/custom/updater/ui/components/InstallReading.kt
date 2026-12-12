@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -31,6 +32,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import custom.updater.R
 import custom.updater.ui.theme.UpdaterType
 
 @Composable
@@ -97,29 +99,48 @@ enum class StepState {
     NEXT,
 }
 
+data class InstallStepItem(
+    val label: String,
+    val state: StepState,
+    val percent: Int?,
+)
+
 @Composable
-fun InstallSteps(steps: List<Pair<String, StepState>>) {
+fun InstallSteps(steps: List<InstallStepItem>) {
     val tone = LocalVesselTone.current
     Column(
         Modifier.padding(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        steps.forEach { (label, state) ->
+        steps.forEach { item ->
             Row(
-                Modifier.defaultMinSize(minHeight = 38.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 38.dp)
+                    .semantics(mergeDescendants = true) {},
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                when (state) {
+                when (item.state) {
                     StepState.DONE -> DoneStepIcon()
                     StepState.NOW -> Icon(UpdaterIcon.STEP_NOW.vector, null, tint = tone.actionBackground, modifier = Modifier.size(20.dp))
                     StepState.NEXT -> Icon(UpdaterIcon.STEP_NEXT.vector, null, tint = tone.muted, modifier = Modifier.size(20.dp))
                 }
                 Text(
-                    label,
-                    style = if (state == StepState.NOW) UpdaterType.stepNow else UpdaterType.step,
-                    color = if (state == StepState.NEXT) tone.muted else tone.text,
+                    item.label,
+                    modifier = Modifier.weight(1f),
+                    style = if (item.state == StepState.NOW) UpdaterType.stepNow else UpdaterType.step,
+                    color = if (item.state == StepState.NEXT) tone.muted else tone.text,
                 )
+                if (item.state == StepState.NOW && item.percent != null) {
+                    Text(
+                        stringResource(R.string.percent, item.percent),
+                        style = UpdaterType.stepNow,
+                        color = tone.text,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }

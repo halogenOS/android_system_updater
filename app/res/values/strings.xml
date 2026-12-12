@@ -36,6 +36,8 @@
     <string name="installation_progress">Installation progress</string>
     <string name="percent"><xliff:g id="percent" example="64">%1$d</xliff:g>%%</string>
     <string name="progress_description"><xliff:g id="percent" example="64%">%1$s</xliff:g>, <xliff:g id="amount" example="1.20 GB of 1.88 GB">%2$s</xliff:g>, <xliff:g id="time" example="About 6 min left">%3$s</xliff:g></string>
+    <!-- Spoken progress description when only one detail (transfer amount or status note) is shown. -->
+    <string name="progress_description_detail"><xliff:g id="percent" example="64%">%1$s</xliff:g>, <xliff:g id="detail" example="1.20 GB of 1.88 GB">%2$s</xliff:g></string>
     <string name="amount_of"><xliff:g id="done" example="1.20 GB">%1$s</xliff:g> of <xliff:g id="total" example="1.88 GB">%2$s</xliff:g></string>
     <string name="time_left_minutes">About <xliff:g id="minutes" example="6">%1$d</xliff:g> min left</string>
     <string name="time_left_hours">About <xliff:g id="hours" example="1">%1$d</xliff:g> hr <xliff:g id="minutes" example="20">%2$d</xliff:g> min left</string>
@@ -48,9 +50,9 @@
     <string name="step_checking">Checking</string>
     <string name="step_checked">Checked</string>
     <string name="step_writing">Downloading and installing</string>
-    <string name="step_installing_local">Installing</string>
-    <string name="step_verifying">Verifying</string>
-    <string name="step_finishing">Finishing up</string>
+    <string name="step_installing_local">Installing system images</string>
+    <string name="step_verifying">Verifying installed partitions</string>
+    <string name="step_finishing">Optimizing apps</string>
     <string name="action_pause">Pause</string>
     <string name="action_resume">Resume</string>
     <string name="use_phone_meanwhile">You can keep using your phone while this installs.</string>

@@ -26,6 +26,7 @@ import custom.updater.ui.components.ButtonEmphasis
 import custom.updater.ui.components.FloorButton
 import custom.updater.ui.components.FloorFact
 import custom.updater.ui.components.InstallReading
+import custom.updater.ui.components.InstallStepItem
 import custom.updater.ui.components.InstallSteps
 import custom.updater.ui.components.MarkShape
 import custom.updater.ui.components.StateHeading
@@ -86,12 +87,16 @@ fun InstallingCard(screen: MainScreen.Installing, model: UpdaterViewModel) {
         StateHeading(stringResource(R.string.state_installing), small = true)
         VersionText(screen.target.displayName)
     }
-    val percent = screen.progress.percent
-    val amount = screen.download?.let { context.formatAmount(it.downloaded, it.total) }
+    val progress = screen.progress
+    val percent = progress.percent
+    val amount = screen.download
+        ?.takeIf { progress.step == InstallStep.WRITING }
+        ?.let { context.formatAmount(it.downloaded, it.total) }
     val note = when {
         screen.paused -> screen.pauseReason?.let(context::formatNetworkPause) ?: stringResource(R.string.paused)
         screen.retrying -> stringResource(R.string.retrying)
-        else -> screen.download?.remaining?.let(context::formatTimeLeft)
+        progress.step == InstallStep.WRITING -> screen.download?.remaining?.let(context::formatTimeLeft)
+        else -> null
     }
     val percentText = stringResource(R.string.percent, percent)
     InstallReading(
@@ -99,20 +104,25 @@ fun InstallingCard(screen: MainScreen.Installing, model: UpdaterViewModel) {
         amount = amount,
         note = note,
         label = stringResource(R.string.installation_progress),
-        description = if (amount != null && note != null) {
-            stringResource(R.string.progress_description, percentText, amount, note)
-        } else {
-            percentText
+        description = when {
+            amount != null && note != null -> stringResource(R.string.progress_description, percentText, amount, note)
+            amount != null -> stringResource(R.string.progress_description_detail, percentText, amount)
+            note != null -> stringResource(R.string.progress_description_detail, percentText, note)
+            else -> percentText
         },
     )
     InstallSteps(
         InstallStep.entries.map { step ->
             val state = when {
-                step < screen.progress.step -> StepState.DONE
-                step == screen.progress.step -> StepState.NOW
+                step < progress.step -> StepState.DONE
+                step == progress.step -> StepState.NOW
                 else -> StepState.NEXT
             }
-            stringResource(step.labelRes(finished = state == StepState.DONE, transfer = screen.progress.transfer)) to state
+            InstallStepItem(
+                label = stringResource(step.labelRes(finished = state == StepState.DONE, transfer = progress.transfer)),
+                state = state,
+                percent = progress.stepPercent.takeIf { state == StepState.NOW },
+            )
         },
     )
     VesselFloor(

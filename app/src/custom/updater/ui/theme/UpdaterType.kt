@@ -88,7 +88,7 @@ class UpdaterTypography(
     val amount = systemText(bodyFamily, 17.sp, 24.sp, 600, tabular = true)
     val amountSub = systemText(bodyFamily, 14.sp, 20.sp, 400)
     val step = systemText(bodyFamily, 15.sp, 20.sp, 400)
-    val stepNow = systemText(bodyFamily, 15.sp, 20.sp, 600)
+    val stepNow = systemText(bodyFamily, 15.sp, 20.sp, 600, tabular = true)
     val hint = systemText(bodyFamily, 14.sp, 20.sp, 400)
     val choiceName = systemText(bodyFamily, 17.sp, 24.sp, 520)
     val choiceNameChosen = systemText(bodyFamily, 17.sp, 24.sp, 640)
