@@ -162,15 +162,15 @@ class Updater(context: Context, val scope: CoroutineScope) {
         const val VIRTUAL_AB_ENABLED_PROPERTY = "ro.virtual_ab.enabled"
         const val VIRTUAL_AB_USERSPACE_SNAPSHOTS_PROPERTY = "ro.virtual_ab.userspace.snapshots.enabled"
         const val VENDOR_RELEASE_PROPERTY = "ro.vendor.build.version.release_or_codename"
-        val BUILD_DATE_FORMAT: DateTimeFormatter =
-            DateTimeFormatter.ofPattern("yyyyMMdd", Locale.ROOT).withZone(ZoneOffset.UTC)
+        val BUILD_TIMESTAMP_FORMAT: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT).withZone(ZoneOffset.UTC)
 
         fun readSystemBuild(context: Context): SystemBuild {
             val builtAt = Instant.ofEpochMilli(Build.TIME)
             val customVersion = SystemProperties.get(DISPLAY_VERSION_PROPERTY, "").takeIf { it.isNotEmpty() }
             val displayName = when {
                 customVersion != null && Build.TIME > 0L ->
-                    context.getString(R.string.running_build_version_dated, customVersion, BUILD_DATE_FORMAT.format(builtAt))
+                    context.getString(R.string.running_build_version_timestamped, customVersion, BUILD_TIMESTAMP_FORMAT.format(builtAt))
                 customVersion != null -> customVersion
                 else -> Build.DISPLAY
             }
