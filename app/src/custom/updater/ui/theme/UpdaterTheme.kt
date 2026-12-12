@@ -39,6 +39,7 @@ fun UpdaterTheme(content: @Composable () -> Unit) {
         LocalUpdaterColors provides colors,
         LocalUpdaterType provides typography,
         LocalReducedMotion provides rememberReducedMotion(),
+        LocalPowerSource provides rememberPowerSource(),
     ) {
         MaterialTheme(colorScheme = scheme, content = content)
     }

@@ -35,7 +35,7 @@ private data class CardLook(
 private val MainScreen.look: CardLook
     get() = when (this) {
         is MainScreen.Available -> CardLook(
-            tone = UpdaterColors::teal,
+            tone = UpdaterColors::blue,
             level = 0f,
             entry = FillEntry(fromLevel = 0f, durationMillis = 900, fromBelowFloor = true),
             floor = when {
@@ -45,14 +45,14 @@ private val MainScreen.look: CardLook
             },
         )
         is MainScreen.Installing -> CardLook(
-            tone = UpdaterColors::teal,
+            tone = UpdaterColors::blue,
             level = progress.level,
             entry = FillEntry(fromLevel = 0f, durationMillis = 1_600),
             floor = FloorHeight,
             surface = if (paused) FillSurface.STILL_WAVE else FillSurface.WAVE,
         )
         is MainScreen.Ready -> CardLook(
-            tone = UpdaterColors::teal,
+            tone = UpdaterColors::blue,
             level = 1f,
             entry = FillEntry(fromLevel = 0f, durationMillis = 1_200),
             floor = StackedFloorHeight,
@@ -64,7 +64,7 @@ private val MainScreen.look: CardLook
             floor = FloorHeight,
         )
         is MainScreen.UpToDate -> CardLook(
-            tone = UpdaterColors::sea,
+            tone = UpdaterColors::slate,
             level = 0f,
             entry = FillEntry.Resting,
             floor = FloorHeight,

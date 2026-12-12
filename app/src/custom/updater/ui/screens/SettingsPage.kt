@@ -144,7 +144,7 @@ fun SettingsPage(
 @Composable
 private fun ChannelCard(chosen: UpdateChannel, onChoose: (UpdateChannel) -> Unit) {
     val fill = rememberRowsFill(chosen.offeredKinds.size, ChoiceHeight, ChoicesBottomPadding)
-    FillingCard(LocalUpdaterColors.current.teal, fill) {
+    FillingCard(LocalUpdaterColors.current.blue, fill) {
         val tone = LocalVesselTone.current
         Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 22.dp)) {
             Text(

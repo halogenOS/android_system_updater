@@ -2,6 +2,6 @@
 <!-- SPDX-FileCopyrightText: The halogenOS Project -->
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <resources>
-    <!-- oklch(0.140 0.006 200), the page background of the dark theme -->
-    <color name="page_background">#070A0A</color>
+    <!-- oklch(0.140 0.006 232), the page background of the dark theme -->
+    <color name="page_background">#070A0B</color>
 </resources>

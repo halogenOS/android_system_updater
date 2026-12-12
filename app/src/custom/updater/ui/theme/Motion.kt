@@ -30,6 +30,9 @@ object UpdaterMotion {
     const val LEVEL_FOLLOW_MILLIS = 600
     const val TURN_MILLIS = 9_000
     const val SURFACE_DRIFT_MILLIS = 9_000
+    const val SURFACE_DRIFT_CHARGING_MILLIS = 4_000
+    const val RIPPLE_DRIFT_MILLIS = 7_000
+    const val SHEEN_PASS_MILLIS = 2_800
 }
 
 val LocalReducedMotion = staticCompositionLocalOf { false }

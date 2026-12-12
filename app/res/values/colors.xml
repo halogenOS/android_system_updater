@@ -2,6 +2,6 @@
 <!-- SPDX-FileCopyrightText: The halogenOS Project -->
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <resources>
-    <!-- oklch(0.950 0.008 200), the page background of the light theme -->
-    <color name="page_background">#E9F0F0</color>
+    <!-- oklch(0.950 0.008 232), the page background of the light theme -->
+    <color name="page_background">#E9EFF3</color>
 </resources>
