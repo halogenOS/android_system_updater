@@ -17,9 +17,7 @@ class NotificationInstallActivity : Activity() {
             val tag = intent.getStringExtra(EXTRA_RELEASE_TAG)?.let(ReleaseTag::parse)
             if (tag != null) updater.requestInstallFromNotification(tag)
         }
-        startActivity(
-            Intent(this, UpdaterActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+        startActivity(UpdaterActivity.createStandaloneIntent(this))
         finish()
     }
 

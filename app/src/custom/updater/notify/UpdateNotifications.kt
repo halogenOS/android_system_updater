@@ -8,7 +8,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import custom.updater.R
 import custom.updater.install.InstallStep
 import custom.updater.install.InstallTransfer
@@ -154,8 +153,8 @@ class UpdateNotifications(private val context: Context) {
                 PendingIntent.getActivity(
                     context,
                     0,
-                    Intent(context, UpdaterActivity::class.java),
-                    PendingIntent.FLAG_IMMUTABLE,
+                    UpdaterActivity.createStandaloneIntent(context),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 ),
             )
 

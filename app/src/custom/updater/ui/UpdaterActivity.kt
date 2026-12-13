@@ -3,6 +3,8 @@
 
 package custom.updater.ui
 
+import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -22,5 +24,14 @@ class UpdaterActivity : ComponentActivity() {
                 UpdaterApp(viewModel { UpdaterViewModel(updater) }, onLeave = ::finish)
             }
         }
+    }
+
+    companion object {
+        fun createStandaloneIntent(context: Context): Intent =
+            Intent(context, UpdaterActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
     }
 }
