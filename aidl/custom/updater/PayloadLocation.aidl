@@ -22,4 +22,9 @@ parcelable PayloadLocation {
      * stored or holds in the running slot; `totalDownloadBytes` of `IPayloadListener.onProgress`.
      */
     long downloadBytes;
+    /**
+     * The raw SHA-256 bytes of the payload metadata, empty when absent.
+     * `METADATA_HASH` of `update_engine` is its base64 text.
+     */
+    byte[] metadataHash;
 }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The facts of the checks and payloads of updaterd, in the types of its binder interface.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use binder::{ExceptionCode, Status};
 use custom_updater::aidl::custom::updater::{
@@ -10,9 +10,14 @@ use custom_updater::aidl::custom::updater::{
     ChannelReleases::ChannelReleases, HostAnswer::HostAnswer, HostFailure::HostFailure,
     HostProblem::HostProblem, InvalidRelease::InvalidRelease, LocalFault::LocalFault,
     PayloadLocation::PayloadLocation, Problem::Problem, RateLimit::RateLimit, Reading::Reading,
-    ReleaseFacts::ReleaseFacts, RetryLater::RetryLater, Verdict::Verdict,
+    ReleaseFacts::ReleaseFacts, RemotePackageFacts::RemotePackageFacts, RetryLater::RetryLater,
+    UntrustedCertificate::UntrustedCertificate, UrlInspectResult::UrlInspectResult,
+    UrlPackageInvalidReason::UrlPackageInvalidReason, Verdict::Verdict,
 };
-use open_payload::{EndFailure, HostFault, convert_to_signed_count};
+use open_payload::{
+    EndFailure, HostFault, RemoteOtaInspection, RemoteOtaInvalid, RemoteOtaPackage,
+    convert_to_signed_count,
+};
 use release::ReleaseTag;
 use update_core::{CheckOutcome, DownloadProgress, JudgedRelease};
 
@@ -256,5 +261,79 @@ pub(crate) fn convert_payload_location(
         authorization: location.token.authorization().to_owned(),
         downloadRetries: location.download_retries,
         downloadBytes: location.download_bytes,
+        metadataHash: location
+            .metadata_hash
+            .map(|hash| hash.as_bytes().to_vec())
+            .unwrap_or_default(),
+    }
+}
+
+pub(crate) fn convert_url_inspect_result(result: RemoteOtaInspection) -> UrlInspectResult {
+    match result {
+        RemoteOtaInspection::Ready(package) => match convert_remote_package_facts(&package) {
+            Ok(facts) => UrlInspectResult::Facts(facts),
+            Err(invalid) => {
+                UrlInspectResult::Problem(Problem::ReleaseInvalid(convert_invalid_release(invalid)))
+            }
+        },
+        RemoteOtaInspection::UntrustedCertificate {
+            host,
+            port,
+            certificate,
+        } => UrlInspectResult::UntrustedCertificate(UntrustedCertificate {
+            host,
+            port: i32::from(port),
+            der: certificate.der,
+            sha256: certificate.sha256.as_bytes().to_vec(),
+            subject: certificate.subject,
+            issuer: certificate.issuer,
+            sans: certificate.sans,
+            notBefore: certificate.not_before,
+            notAfter: certificate.not_after,
+            isSelfSigned: certificate.is_self_signed,
+            verifyError: certificate.verify_error,
+        }),
+        RemoteOtaInspection::Invalid(reason) => {
+            UrlInspectResult::Invalid(convert_url_invalid_reason(reason))
+        }
+        RemoteOtaInspection::Problem(problem) => {
+            let converted = open_payload::Problem::of_host_transfer(&problem, SystemTime::now());
+            UrlInspectResult::Problem(convert_problem(&converted))
+        }
+    }
+}
+
+fn convert_remote_package_facts(
+    package: &RemoteOtaPackage,
+) -> Result<RemotePackageFacts, open_payload::InvalidRelease> {
+    Ok(RemotePackageFacts {
+        displayName: package.display_name.clone(),
+        host: package.host.clone(),
+        device: package.device.clone(),
+        preBuild: package.pre_build.clone(),
+        postBuild: package.post_build.clone(),
+        builtAtSeconds: package.built_at_seconds.unwrap_or(0),
+        hasBuiltAt: package.built_at_seconds.is_some(),
+        securityPatchLevel: package.security_patch.clone(),
+        payloadSize: convert_to_signed_count(package.payload_size)?,
+        fileHash: package.file_hash.as_bytes().to_vec(),
+        metadataHash: package.metadata_hash.as_bytes().to_vec(),
+        metadataSize: convert_to_signed_count(package.metadata_size)?,
+    })
+}
+
+fn convert_url_invalid_reason(reason: RemoteOtaInvalid) -> UrlPackageInvalidReason {
+    match reason {
+        RemoteOtaInvalid::InvalidUrl => UrlPackageInvalidReason::INVALID_URL,
+        RemoteOtaInvalid::RangeNotSupported => UrlPackageInvalidReason::RANGE_NOT_SUPPORTED,
+        RemoteOtaInvalid::InvalidArchive => UrlPackageInvalidReason::INVALID_ARCHIVE,
+        RemoteOtaInvalid::MissingPayload => UrlPackageInvalidReason::MISSING_PAYLOAD,
+        RemoteOtaInvalid::PayloadCompressed => UrlPackageInvalidReason::PAYLOAD_COMPRESSED,
+        RemoteOtaInvalid::MissingProperties => UrlPackageInvalidReason::MISSING_PROPERTIES,
+        RemoteOtaInvalid::MissingMetadata => UrlPackageInvalidReason::MISSING_METADATA,
+        RemoteOtaInvalid::IncompleteMetadata => UrlPackageInvalidReason::INCOMPLETE_METADATA,
+        RemoteOtaInvalid::NotAbPackage => UrlPackageInvalidReason::NOT_AB_PACKAGE,
+        RemoteOtaInvalid::DeviceDiffers => UrlPackageInvalidReason::DEVICE_DIFFERS,
+        RemoteOtaInvalid::PackageChanged => UrlPackageInvalidReason::PACKAGE_CHANGED,
     }
 }

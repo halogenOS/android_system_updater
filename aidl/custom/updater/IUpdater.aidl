@@ -8,6 +8,8 @@ import custom.updater.CheckResult;
 import custom.updater.ICheckListener;
 import custom.updater.IPayload;
 import custom.updater.IPayloadListener;
+import custom.updater.IUrlInspectListener;
+import custom.updater.IUrlInspection;
 
 /** Finds releases for this phone and sends the payloads of these releases to `update_engine`. */
 interface IUpdater {
@@ -40,4 +42,29 @@ interface IUpdater {
      * `ILLEGAL_STATE` when the release manifest cannot be read or is not offered.
      */
     void reportApplied(@utf8InCpp String tag);
+    /**
+     * Starts inspecting the remote OTA ZIP at `url` using HTTPS byte-range requests and delivers
+     * the outcome to `listener`. When `acceptedCertDer` is non-empty, that exact DER-encoded leaf
+     * certificate is trusted strictly for the `(host, port)` origin of `url` for this inspection
+     * only. Starting a new inspection cancels any earlier in-flight inspection. Dropping the
+     * returned `IUrlInspection` handle or calling `cancel()` aborts the in-flight HTTPS request.
+     */
+    IUrlInspection inspectUrl(
+            @utf8InCpp String url,
+            in byte[] acceptedCertDer,
+            IUrlInspectListener listener);
+    /**
+     * Opens the remote OTA ZIP at `url` and streams its `payload.bin` to `update_engine`, reporting
+     * status to `listener`. When `acceptedCertDer` is non-empty, that exact DER-encoded leaf
+     * certificate is trusted strictly for the `(host, port)` origin of `url` for this session only.
+     * `expectedFileHash` must be the 32-byte SHA-256 of `payload.bin` returned by `inspectUrl`;
+     * updaterd fails the session if the remote package changed. One payload is open at a time:
+     * opening another closes this one. Fails with `ILLEGAL_ARGUMENT` when `expectedFileHash` is
+     * not 32 bytes.
+     */
+    IPayload openUrlPayload(
+            @utf8InCpp String url,
+            in byte[] acceptedCertDer,
+            in byte[] expectedFileHash,
+            IPayloadListener listener);
 }

@@ -179,13 +179,19 @@ fn write_update_engine_client(
     stdout: &mut dyn Write,
     location: &PayloadLocation,
 ) -> io::Result<()> {
-    let headers = [
+    let mut headers = vec![
         format!("FILE_HASH={}", STANDARD.encode(location.sha256.as_bytes())),
         format!("FILE_SIZE={}", location.size),
         format!("METADATA_SIZE={}", location.metadata_size),
         format!("AUTHORIZATION={}", location.token.authorization()),
         format!("DOWNLOAD_RETRY={}", location.download_retries),
     ];
+    if let Some(metadata_hash) = location.metadata_hash {
+        headers.push(format!(
+            "METADATA_HASH={}",
+            STANDARD.encode(metadata_hash.as_bytes())
+        ));
+    }
     writeln!(
         stdout,
         "update_engine_client --update --follow --payload={} --size={} --headers=\"{}\"",

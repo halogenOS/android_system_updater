@@ -30,6 +30,7 @@ rust_binary {
         "librunning_build",
         "librunning_slot",
         "librustutils",
+        "libsha256",
         "libtokio",
         "libupdate_core",
     ] + select(product_variable("debuggable"), {
