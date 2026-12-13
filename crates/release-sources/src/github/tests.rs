@@ -329,7 +329,7 @@ async fn a_stored_manifest_is_reused_without_contacting_the_host() {
             .unwrap(),
         "{}"
     );
-    assert!(offline.requests().is_empty());
+    assert_eq!(offline.requests(), Vec::<String>::new());
 }
 
 #[tokio::test]
