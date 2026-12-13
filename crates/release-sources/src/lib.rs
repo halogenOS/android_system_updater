@@ -15,6 +15,7 @@ mod git_blobs;
 mod github;
 mod host;
 mod http_host;
+mod remote_ota;
 mod stock;
 #[cfg(test)]
 mod testing;
@@ -28,8 +29,13 @@ pub use assets::ReleaseAssets;
 pub use difference::{Difference, HostDifference, HostDifferenceKind};
 pub use git_blobs::GitBlobs;
 pub use github::{GithubReleases, ListedPage, PageCache};
-pub use host::{Host, HostRequest, HostResponse, RequestFailure};
+pub use host::{DetailedRequestFailure, Host, HostRequest, HostResponse, RequestFailure};
 pub use http_host::HttpHost;
+pub use remote_ota::{
+    RemoteOtaInspection, RemoteOtaInvalid, RemoteOtaPackage, inspect_remote_ota_zip,
+    parse_https_url,
+};
 pub use stock::{MissingRange, StockArchives, StockProblem};
-pub use transfer::HostProblem;
+pub use tls::{PinnedCertificate, PinnedCertificateError, UntrustedCertificate};
+pub use transfer::{HostProblem, draw_pause_spread};
 pub use trust::{TlsSetupFailure, TrustRoots, TrustRootsFailure};

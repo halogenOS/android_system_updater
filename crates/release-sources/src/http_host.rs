@@ -26,6 +26,8 @@ use url::Url;
 use crate::address::RedactedAddress;
 use crate::allowed_hosts::check_host_allowed;
 use crate::connector::{ConnectFailure, TlsConnector};
+use crate::host::DetailedRequestFailure;
+use crate::tls::{PinnedCertificate, UntrustedCertificate, normalize_origin_host};
 use crate::{Host, HostRequest, HostResponse, RequestFailure, TlsSetupFailure, TrustRoots};
 
 /// How long a transfer waits for the header of a response and for the next bytes of its body.
@@ -52,7 +54,11 @@ const REDIRECTS: [StatusCode; 5] = [
 const CREDENTIALS: [http::HeaderName; 3] = [AUTHORIZATION, COOKIE, PROXY_AUTHORIZATION];
 
 /// A [`Host`] contacted over HTTP/1.1 with TLS, which only sends requests to `https` addresses.
-pub struct HttpHost(HttpClient<TlsConnector>);
+pub struct HttpHost {
+    client: HttpClient<TlsConnector>,
+    connector: TlsConnector,
+    user_agent: HeaderValue,
+}
 
 impl HttpHost {
     /// A client that sends `user_agent` to hosts and trusts the certificates of `roots` only.
@@ -65,11 +71,30 @@ impl HttpHost {
     ///
     /// Panics when `user_agent` has a character not allowed in a header field.
     pub fn new(user_agent: &'static str, roots: TrustRoots) -> Result<Self, TlsSetupFailure> {
-        Ok(Self(HttpClient::new(
-            TlsConnector::new(roots)?,
+        let connector = TlsConnector::new(roots)?;
+        Ok(Self::from_connector(
+            connector,
             HeaderValue::from_static(user_agent),
-            READ_TIMEOUT,
-        )))
+        ))
+    }
+
+    /// Derives a client sharing this client's platform trust store and `User-Agent`, adding
+    /// `pinned` strictly for its exact `(host, port)` origin.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the TLS library cannot be set up or the pinned certificate cannot be parsed.
+    pub fn with_pinned(&self, pinned: PinnedCertificate) -> Result<Self, TlsSetupFailure> {
+        let connector = self.connector.with_pinned(pinned)?;
+        Ok(Self::from_connector(connector, self.user_agent.clone()))
+    }
+
+    fn from_connector(connector: TlsConnector, user_agent: HeaderValue) -> Self {
+        Self {
+            client: HttpClient::new(connector.clone(), user_agent.clone(), READ_TIMEOUT),
+            connector,
+            user_agent,
+        }
     }
 }
 
@@ -78,7 +103,14 @@ impl Host for HttpHost {
         &'a self,
         request: HostRequest<'a>,
     ) -> BoxFuture<'a, Result<HostResponse, RequestFailure>> {
-        self.0.get(request)
+        self.client.get(request)
+    }
+
+    fn get_detailed<'a>(
+        &'a self,
+        request: HostRequest<'a>,
+    ) -> BoxFuture<'a, Result<HostResponse, DetailedRequestFailure>> {
+        self.client.get_detailed(request)
     }
 }
 
@@ -111,23 +143,24 @@ impl<C: Connect + Clone + Send + Sync + 'static> HttpClient<C> {
         Some(fields)
     }
 
-    async fn get_following(
+    async fn get_following_detailed(
         &self,
         address: &Url,
         mut fields: HeaderMap,
         allowed_hosts: Option<&BTreeSet<StockHost>>,
-    ) -> Result<Response<Incoming>, RequestFailure> {
+        redact_path: bool,
+    ) -> Result<Response<Incoming>, DetailedRequestFailure> {
         let mut address = address.clone();
         if let Some(allowed) = allowed_hosts {
-            check_host_allowed(&address, allowed)?;
+            check_host_allowed(&address, allowed).map_err(DetailedRequestFailure::Request)?;
         }
         for _redirect in 0..=REDIRECT_LIMIT {
-            let response = self.send(&address, &fields).await?;
+            let response = self.send_detailed(&address, &fields, redact_path).await?;
             let Some(target) = read_redirect_target(&address, &response) else {
                 return Ok(response);
             };
             if let Some(allowed) = allowed_hosts {
-                check_host_allowed(&target, allowed)?;
+                check_host_allowed(&target, allowed).map_err(DetailedRequestFailure::Request)?;
             }
             if !is_same_origin(&address, &target) {
                 for credential in &CREDENTIALS {
@@ -138,37 +171,59 @@ impl<C: Connect + Clone + Send + Sync + 'static> HttpClient<C> {
         }
         log::warn!(
             "{} redirects more than {REDIRECT_LIMIT} times",
-            RedactedAddress::of(&address)
+            redact_for_log(&address, redact_path)
         );
-        Err(RequestFailure::Transfer(TransferFailure::ClientRefused))
+        Err(DetailedRequestFailure::Request(RequestFailure::Transfer(
+            TransferFailure::ClientRefused,
+        )))
     }
 
-    async fn send(
+    async fn send_detailed(
         &self,
         address: &Url,
         fields: &HeaderMap,
-    ) -> Result<Response<Incoming>, TransferFailure> {
-        let uri: Uri = address
-            .as_str()
-            .parse()
-            .map_err(|_not_a_uri| TransferFailure::ClientRefused)?;
+        redact_path: bool,
+    ) -> Result<Response<Incoming>, DetailedRequestFailure> {
+        let uri: Uri = address.as_str().parse().map_err(|_not_a_uri| {
+            DetailedRequestFailure::Request(RequestFailure::Transfer(
+                TransferFailure::ClientRefused,
+            ))
+        })?;
         let mut request = Request::new(Empty::new());
         *request.uri_mut() = uri;
         request.headers_mut().clone_from(fields);
         match tokio::time::timeout(self.read_timeout, self.client.request(request)).await {
             Ok(Ok(response)) => Ok(response),
-            Ok(Err(failure)) => Err(log_transfer_failure(
-                address,
-                &failure,
-                classify_request_failure(&failure),
-            )),
+            Ok(Err(failure)) => {
+                let classified = log_transfer_failure(
+                    address,
+                    redact_path,
+                    &failure,
+                    classify_request_failure(&failure),
+                );
+                if let Some(certificate) = extract_untrusted_certificate(&failure)
+                    && let Some(host) = address.host_str()
+                    && let Some(port) = address.port_or_known_default()
+                {
+                    return Err(DetailedRequestFailure::UntrustedCertificate {
+                        host: normalize_origin_host(host),
+                        port,
+                        certificate: Box::new(certificate),
+                    });
+                }
+                Err(DetailedRequestFailure::Request(RequestFailure::Transfer(
+                    classified,
+                )))
+            }
             Err(_elapsed) => {
                 log::warn!(
                     "{} did not send a response within {:?}",
-                    RedactedAddress::of(address),
+                    redact_for_log(address, redact_path),
                     self.read_timeout
                 );
-                Err(TransferFailure::Connection)
+                Err(DetailedRequestFailure::Request(RequestFailure::Transfer(
+                    TransferFailure::Connection,
+                )))
             }
         }
     }
@@ -178,17 +233,42 @@ impl<C: Connect + Clone + Send + Sync + 'static> HttpClient<C> {
         request: HostRequest<'a>,
     ) -> BoxFuture<'a, Result<HostResponse, RequestFailure>> {
         async move {
-            let fields = self
-                .build_header_fields(&request)
-                .ok_or(RequestFailure::Transfer(TransferFailure::ClientRefused))?;
+            self.get_detailed(request)
+                .await
+                .map_err(DetailedRequestFailure::into_request_failure)
+        }
+        .boxed()
+    }
+
+    pub(crate) fn get_detailed<'a>(
+        &'a self,
+        request: HostRequest<'a>,
+    ) -> BoxFuture<'a, Result<HostResponse, DetailedRequestFailure>> {
+        async move {
+            let fields =
+                self.build_header_fields(&request)
+                    .ok_or(DetailedRequestFailure::Request(RequestFailure::Transfer(
+                        TransferFailure::ClientRefused,
+                    )))?;
             let response = self
-                .get_following(request.address, fields, request.allowed_hosts)
+                .get_following_detailed(
+                    request.address,
+                    fields,
+                    request.allowed_hosts,
+                    request.redact_path,
+                )
                 .await?;
             let (parts, body) = response.into_parts();
             Ok(HostResponse {
                 status: parts.status,
                 headers: parts.headers,
-                body: build_body_stream(request.address.clone(), body, self.read_timeout).boxed(),
+                body: build_body_stream(
+                    request.address.clone(),
+                    request.redact_path,
+                    body,
+                    self.read_timeout,
+                )
+                .boxed(),
             })
         }
         .boxed()
@@ -197,6 +277,7 @@ impl<C: Connect + Clone + Send + Sync + 'static> HttpClient<C> {
 
 fn build_body_stream(
     address: Url,
+    redact_path: bool,
     body: Incoming,
     read_timeout: Duration,
 ) -> impl futures::Stream<Item = Result<Bytes, TransferFailure>> + Send {
@@ -209,7 +290,7 @@ fn build_body_stream(
                     Err(_elapsed) => {
                         log::warn!(
                             "{} did not send bytes for {read_timeout:?}",
-                            RedactedAddress::of(&address)
+                            redact_for_log(&address, redact_path)
                         );
                         return Some((Err(TransferFailure::Connection), None));
                     }
@@ -217,6 +298,7 @@ fn build_body_stream(
                     Ok(Some(Err(failure))) => {
                         let failed = log_transfer_failure(
                             &address,
+                            redact_path,
                             &failure,
                             classify_hyper_failure(&failure),
                         );
@@ -249,16 +331,35 @@ fn is_same_origin(left: &Url, right: &Url) -> bool {
         && left.port_or_known_default() == right.port_or_known_default()
 }
 
+fn redact_for_log(address: &Url, redact_path: bool) -> RedactedAddress {
+    if redact_path {
+        RedactedAddress::origin_of(address)
+    } else {
+        RedactedAddress::of(address)
+    }
+}
+
 fn log_transfer_failure(
     address: &Url,
+    redact_path: bool,
     cause: &dyn Error,
     failure: TransferFailure,
 ) -> TransferFailure {
     log::warn!(
         "the transfer from {} failed: {cause:?}",
-        RedactedAddress::of(address)
+        redact_for_log(address, redact_path)
     );
     failure
+}
+
+fn extract_untrusted_certificate(
+    failure: &hyper_util::client::legacy::Error,
+) -> Option<UntrustedCertificate> {
+    failure
+        .source()
+        .and_then(<dyn Error>::downcast_ref::<ConnectFailure>)
+        .and_then(ConnectFailure::untrusted_certificate)
+        .cloned()
 }
 
 /// Why a transfer ended with `failure` of the client. The client gives the failure of

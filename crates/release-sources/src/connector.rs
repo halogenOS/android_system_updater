@@ -4,6 +4,8 @@
 use std::error::Error;
 use std::fmt;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -12,12 +14,19 @@ use futures::future::BoxFuture;
 use http::Uri;
 use http::uri::Scheme;
 use hyper_util::rt::TokioIo;
-use openssl::ssl::{SslConnector, SslMethod};
+use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
+use openssl::x509::X509;
+use openssl::x509::store::X509StoreBuilder;
+use sha256::Sha256Digest;
+use subtle::ConstantTimeEq;
 use tokio::net::TcpStream;
 use tower_service::Service;
 use transfer_retry::TransferFailure;
 
-use crate::tls::{TlsFailure, TlsStream, connect_tls};
+use crate::tls::{
+    CapturedUntrusted, HandshakeVerification, PinnedCertificate, TlsFailure, TlsStream,
+    UntrustedCertificate, connect_tls, normalize_origin_host,
+};
 use crate::{TlsSetupFailure, TrustRoots};
 
 /// The port of HTTPS where an address does not set one (RFC 9110 section 4.2.2,
@@ -30,14 +39,56 @@ const HTTPS_PORT: u16 = 443;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
-pub(crate) struct TlsConnector(SslConnector);
+struct OriginPinnedConnector {
+    origin_host: String,
+    origin_port: u16,
+    expected_der: Arc<[u8]>,
+    expected_sha256: Sha256Digest,
+    connector: SslConnector,
+}
+
+impl OriginPinnedConnector {
+    fn new(pinned: PinnedCertificate) -> Result<Self, TlsSetupFailure> {
+        let cert = X509::from_der(&pinned.der).map_err(TlsSetupFailure)?;
+        let mut store = X509StoreBuilder::new().map_err(TlsSetupFailure)?;
+        store.add_cert(cert).map_err(TlsSetupFailure)?;
+
+        let mut builder =
+            SslConnector::builder(SslMethod::tls_client()).map_err(TlsSetupFailure)?;
+        builder.set_cert_store(store.build());
+
+        Ok(Self {
+            origin_host: pinned.origin_host,
+            origin_port: pinned.origin_port,
+            expected_der: Arc::from(pinned.der),
+            expected_sha256: pinned.sha256,
+            connector: builder.build(),
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct TlsConnector {
+    platform: SslConnector,
+    pinned: Option<OriginPinnedConnector>,
+}
 
 impl TlsConnector {
     pub(crate) fn new(roots: TrustRoots) -> Result<Self, TlsSetupFailure> {
         let mut builder =
             SslConnector::builder(SslMethod::tls_client()).map_err(TlsSetupFailure)?;
         builder.set_cert_store(roots.0);
-        Ok(Self(builder.build()))
+        Ok(Self {
+            platform: builder.build(),
+            pinned: None,
+        })
+    }
+
+    pub(crate) fn with_pinned(&self, pinned: PinnedCertificate) -> Result<Self, TlsSetupFailure> {
+        Ok(Self {
+            platform: self.platform.clone(),
+            pinned: Some(OriginPinnedConnector::new(pinned)?),
+        })
     }
 }
 
@@ -57,8 +108,18 @@ impl ConnectFailure {
             }
             Self::NotHttps
             | Self::Tls(
-                TlsFailure::Setup(_) | TlsFailure::Untrusted(_) | TlsFailure::Protocol(_),
+                TlsFailure::Setup(_)
+                | TlsFailure::Untrusted { .. }
+                | TlsFailure::PinnedCertificateMismatch
+                | TlsFailure::Protocol(_),
             ) => TransferFailure::ClientRefused,
+        }
+    }
+
+    pub(crate) fn untrusted_certificate(&self) -> Option<&UntrustedCertificate> {
+        match self {
+            Self::Tls(TlsFailure::Untrusted { certificate, .. }) => certificate.as_deref(),
+            _ => None,
         }
     }
 }
@@ -98,16 +159,65 @@ impl Service<Uri> for TlsConnector {
     }
 
     fn call(&mut self, address: Uri) -> Self::Future {
-        let connector = self.0.clone();
+        let this = self.clone();
         async move {
             let name = match (address.scheme(), address.host()) {
-                (Some(scheme), Some(host)) if *scheme == Scheme::HTTPS => host.to_owned(),
+                (Some(scheme), Some(host)) if *scheme == Scheme::HTTPS => {
+                    normalize_origin_host(host)
+                }
                 _ => return Err(ConnectFailure::NotHttps),
             };
             let port = address.port_u16().unwrap_or(HTTPS_PORT);
-            let config = connector
+            let pinned_origin = this
+                .pinned
+                .as_ref()
+                .filter(|pin| pin.origin_host == name && pin.origin_port == port);
+            let mut config = pinned_origin
+                .map_or(&this.platform, |pin| &pin.connector)
                 .configure()
                 .map_err(|setup| ConnectFailure::Tls(TlsFailure::Setup(setup)))?;
+            let captured_untrusted = Arc::new(Mutex::new(CapturedUntrusted::default()));
+            let pin_rejected = Arc::new(AtomicBool::new(false));
+            if let Some(pin) = pinned_origin {
+                let expected_der = Arc::clone(&pin.expected_der);
+                let expected_sha256 = pin.expected_sha256;
+                let rejected = Arc::clone(&pin_rejected);
+                config.set_verify_callback(SslVerifyMode::PEER, move |_preverify_ok, ctx| {
+                    if ctx.error_depth() > 0 {
+                        return true;
+                    }
+                    let matched = ctx
+                        .current_cert()
+                        .and_then(|current| current.to_der().ok())
+                        .is_some_and(|der| {
+                            let digest = Sha256Digest::of(&der);
+                            bool::from(der.as_slice().ct_eq(&expected_der))
+                                && bool::from(digest.as_bytes().ct_eq(expected_sha256.as_bytes()))
+                        });
+                    if !matched {
+                        rejected.store(true, Ordering::Relaxed);
+                    }
+                    matched
+                });
+            } else {
+                let slot = Arc::clone(&captured_untrusted);
+                config.set_verify_callback(SslVerifyMode::PEER, move |preverify_ok, ctx| {
+                    if !preverify_ok {
+                        let chain_leaf = ctx.chain().and_then(|chain| chain.iter().next());
+                        let is_leaf = chain_leaf.is_some() || ctx.error_depth() == 0;
+                        let leaf = chain_leaf.or_else(|| ctx.current_cert());
+                        if let Ok(mut guard) = slot.lock() {
+                            guard.record(leaf, ctx.error(), is_leaf);
+                        }
+                    }
+                    preverify_ok
+                });
+            }
+            let verification = if pinned_origin.is_some() {
+                HandshakeVerification::Pinned(&pin_rejected)
+            } else {
+                HandshakeVerification::Platform(&captured_untrusted)
+            };
             let connected = async {
                 let tcp = TcpStream::connect((name.as_str(), port))
                     .await
@@ -115,7 +225,7 @@ impl Service<Uri> for TlsConnector {
                 if let Err(error) = tcp.set_nodelay(true) {
                     log::warn!("TCP_NODELAY could not be set for {name}: {error}");
                 }
-                connect_tls(config, &name, tcp)
+                connect_tls(config, &name, tcp, verification)
                     .await
                     .map_err(ConnectFailure::Tls)
             };

@@ -22,6 +22,7 @@ rust_library {
     crate_root: "src/lib.rs",
     edition: "2024",
     rustlibs: [
+        "libbase64_rust",
         "libbyte_file",
         "libbyte_io",
         "libbyte_range",
@@ -41,11 +42,13 @@ rust_library {
         "libserde_json",
         "libsha256",
         "libstock_package",
+        "libsubtle",
         "libtokio",
         "libtower_service",
         "libtransfer_retry",
         "libupdate_core",
         "liburl",
+        "libzip_records",
     ],
     apex_available: [
         "//apex_available:platform",

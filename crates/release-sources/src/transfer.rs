@@ -42,6 +42,16 @@ impl HostProblem {
             failure,
         }
     }
+
+    /// The transfer `failure` at `address`, storing only the origin (`scheme://host[:port]`) so
+    /// paths that may contain self-contained tokens are never logged or reported.
+    #[must_use]
+    pub fn origin_only(address: &Url, failure: TransferFailure) -> Self {
+        Self {
+            address: RedactedAddress::origin_of(address),
+            failure,
+        }
+    }
 }
 
 impl fmt::Display for HostProblem {
@@ -119,7 +129,7 @@ impl<'a> Tries<'a> {
             Err(source) => {
                 return Err(FetchFailure::PauseNotDrawn {
                     after: problem,
-                    source: io::Error::from(source),
+                    source,
                 });
             }
         };
@@ -129,10 +139,16 @@ impl<'a> Tries<'a> {
     }
 }
 
-/// A random share of the longest pause, so that clients that failed together do not retry
-/// together.
-fn draw_pause_spread() -> Result<f64, getrandom::Error> {
-    getrandom::u32().map(|random| f64::from(random) / f64::from(u32::MAX))
+/// A random share of the longest pause in `[0.0, 1.0]`, so that clients that failed together do
+/// not retry together.
+///
+/// # Errors
+///
+/// Fails when the operating system random source cannot be read.
+pub fn draw_pause_spread() -> io::Result<f64> {
+    getrandom::u32()
+        .map(|random| f64::from(random) / f64::from(u32::MAX))
+        .map_err(io::Error::from)
 }
 
 pub(crate) trait RangeSink: Send {

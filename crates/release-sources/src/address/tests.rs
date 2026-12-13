@@ -8,10 +8,31 @@ fn a_redacted_address_leaves_out_credentials_query_and_fragment() {
     let address =
         Url::parse("https://user:secret@files.example:8443/a/file?signature=secret#part").unwrap();
     assert_eq!(
-        RedactedAddress::of(&address),
-        RedactedAddress(Box::new(
-            Url::parse("https://files.example:8443/a/file").unwrap()
-        ))
+        RedactedAddress::of(&address).to_string(),
+        "https://files.example:8443/a/file"
+    );
+}
+
+#[test]
+fn an_origin_redacted_address_strips_path_credentials_query_and_default_port() {
+    let default_port =
+        Url::parse("https://user:secret@builds.example:443/d/secret-token/ota.zip?k=v#frag")
+            .unwrap();
+    assert_eq!(
+        RedactedAddress::origin_of(&default_port).to_string(),
+        "https://builds.example"
+    );
+
+    let custom_port = Url::parse("https://builds.example:8443/d/secret-token/ota.zip?k=v").unwrap();
+    assert_eq!(
+        RedactedAddress::origin_of(&custom_port).to_string(),
+        "https://builds.example:8443"
+    );
+
+    let ipv6 = Url::parse("https://[::1]:8443/d/secret-token").unwrap();
+    assert_eq!(
+        RedactedAddress::origin_of(&ipv6).to_string(),
+        "https://[::1]:8443"
     );
 }
 

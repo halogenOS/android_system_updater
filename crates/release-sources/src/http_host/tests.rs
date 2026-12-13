@@ -525,3 +525,281 @@ async fn a_redirect_to_another_allowed_host_succeeds() {
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(read_body_bytes(response).await, b"ok");
 }
+
+#[tokio::test]
+async fn untrusted_self_signed_cert_captures_exact_details_and_pinned_retry_succeeds() {
+    let (key, certificate) = build_self_signed_certificate("localhost");
+    let (_, other_root) = build_self_signed_certificate("unrelated-ca");
+    let expected_der = certificate.to_der().unwrap();
+    let expected_sha256 = sha256::Sha256Digest::of(&expected_der);
+
+    let (port, serving) = serve_tls_once(&key, &certificate, |tls| {
+        reply_and_close(tls, b"strict-fail");
+    });
+    let address = build_tls_address(port);
+    let strict_host = HttpHost::new("updater-test", build_trust_roots(&other_root)).unwrap();
+    let failure = strict_host
+        .get_detailed(HostRequest::file(&address))
+        .await
+        .err()
+        .unwrap();
+    serving.join().unwrap();
+
+    let captured = match failure {
+        DetailedRequestFailure::UntrustedCertificate {
+            host,
+            port: cert_port,
+            certificate,
+        } => {
+            assert_eq!(host, "localhost");
+            assert_eq!(cert_port, port);
+            certificate
+        }
+        DetailedRequestFailure::Request(other) => {
+            panic!("expected untrusted certificate, got {other:?}");
+        }
+    };
+    assert_eq!(captured.der, expected_der);
+    assert_eq!(captured.sha256, expected_sha256);
+    assert!(captured.is_self_signed);
+    assert!(captured.subject.contains("CN=localhost"));
+    assert!(captured.issuer.contains("CN=localhost"));
+    assert_ne!(captured.not_before, "");
+    assert_ne!(captured.not_after, "");
+
+    let (retry_port, retry_serving) = serve_tls_once(&key, &certificate, |tls| {
+        reply_and_close(tls, b"pinned-ok");
+    });
+    let retry_address = build_tls_address(retry_port);
+    let pinned = PinnedCertificate::for_url(&retry_address, captured.der).unwrap();
+    let pinned_host = strict_host.with_pinned(pinned).unwrap();
+    let response = pinned_host
+        .get_detailed(HostRequest::file(&retry_address))
+        .await
+        .unwrap();
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(read_body_bytes(response).await, b"pinned-ok");
+    retry_serving.join().unwrap();
+}
+
+#[tokio::test]
+async fn pinned_cert_rejects_mitm_certificate_swap_on_same_origin() {
+    let (_, accepted_cert) = build_self_signed_certificate("localhost");
+    let (mitm_key, mitm_cert) = build_self_signed_certificate("localhost");
+    let (_, other_root) = build_self_signed_certificate("unrelated-ca");
+
+    let (port, serving) = serve_tls_once(&mitm_key, &mitm_cert, |tls| {
+        reply_and_close(tls, b"mitm");
+    });
+    let address = Url::parse(&format!(
+        "https://localhost:{port}/d/secret-token-should-not-leak/ota.zip"
+    ))
+    .unwrap();
+    let pinned = PinnedCertificate::for_url(&address, accepted_cert.to_der().unwrap()).unwrap();
+    let host = HttpHost::new("updater-test", build_trust_roots(&other_root))
+        .unwrap()
+        .with_pinned(pinned)
+        .unwrap();
+
+    let result = host.get_detailed(HostRequest::remote_file(&address)).await;
+    assert!(matches!(
+        result,
+        Err(DetailedRequestFailure::Request(RequestFailure::Transfer(
+            TransferFailure::ClientRefused
+        )))
+    ));
+    serving.join().unwrap();
+
+    let (port2, serving2) = serve_tls_once(&mitm_key, &mitm_cert, |tls| {
+        reply_and_close(tls, b"mitm");
+    });
+    let address2 = Url::parse(&format!(
+        "https://localhost:{port2}/d/secret-token-should-not-leak/ota.zip"
+    ))
+    .unwrap();
+    let pinned2 = PinnedCertificate::for_url(&address2, accepted_cert.to_der().unwrap()).unwrap();
+    let host2 = HttpHost::new("updater-test", build_trust_roots(&other_root))
+        .unwrap()
+        .with_pinned(pinned2)
+        .unwrap();
+    let inspected = crate::inspect_remote_ota_zip(&host2, address2.as_str(), "panther").await;
+    match inspected {
+        crate::RemoteOtaInspection::Problem(problem) => {
+            assert_eq!(problem.failure, TransferFailure::ClientRefused);
+            assert_eq!(
+                problem.address.to_string(),
+                format!("https://localhost:{port2}")
+            );
+            assert!(!problem.address.to_string().contains("secret-token"));
+        }
+        other => panic!("expected Problem(ClientRefused), got {other:?}"),
+    }
+    serving2.join().unwrap();
+}
+
+#[tokio::test]
+async fn self_signed_cert_with_hostname_mismatch_preserves_self_signed_and_errors() {
+    let (key, certificate) = build_self_signed_certificate("otherhost");
+    let (_, other_root) = build_self_signed_certificate("unrelated-ca");
+
+    let (port, serving) = serve_tls_once(&key, &certificate, |tls| {
+        reply_and_close(tls, b"strict-fail");
+    });
+    let address = build_tls_address(port);
+    let strict_host = HttpHost::new("updater-test", build_trust_roots(&other_root)).unwrap();
+    let failure = strict_host
+        .get_detailed(HostRequest::file(&address))
+        .await
+        .err()
+        .unwrap();
+    serving.join().unwrap();
+
+    let DetailedRequestFailure::UntrustedCertificate { certificate, .. } = failure else {
+        panic!("expected UntrustedCertificate, got {failure:?}");
+    };
+    assert!(
+        certificate.is_self_signed,
+        "self-signed leaf must stay is_self_signed=true even when hostname also mismatches"
+    );
+    assert!(
+        certificate
+            .verify_error
+            .to_ascii_lowercase()
+            .contains("self"),
+        "verify_error should keep self-signed error, got: {}",
+        certificate.verify_error
+    );
+}
+
+#[tokio::test]
+async fn private_ca_signed_leaf_is_not_reported_as_self_signed() {
+    use openssl::asn1::Asn1Time;
+    use openssl::bn::BigNum;
+    use openssl::ec::{EcGroup, EcKey};
+    use openssl::hash::MessageDigest;
+    use openssl::nid::Nid;
+    use openssl::x509::X509NameBuilder;
+    use openssl::x509::extension::{BasicConstraints, SubjectAlternativeName};
+
+    let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+    let ca_key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+    let mut ca_name = X509NameBuilder::new().unwrap();
+    ca_name
+        .append_entry_by_nid(Nid::COMMONNAME, "Private Test CA")
+        .unwrap();
+    let ca_name = ca_name.build();
+    let mut ca_builder = X509::builder().unwrap();
+    ca_builder.set_version(2).unwrap();
+    let ca_serial = BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap();
+    ca_builder.set_serial_number(&ca_serial).unwrap();
+    ca_builder.set_subject_name(&ca_name).unwrap();
+    ca_builder.set_issuer_name(&ca_name).unwrap();
+    ca_builder.set_pubkey(&ca_key).unwrap();
+    ca_builder
+        .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+        .unwrap();
+    ca_builder
+        .set_not_after(&Asn1Time::days_from_now(1).unwrap())
+        .unwrap();
+    let bc = BasicConstraints::new().critical().ca().build().unwrap();
+    ca_builder.append_extension(bc).unwrap();
+    ca_builder.sign(&ca_key, MessageDigest::sha256()).unwrap();
+    let ca_cert = ca_builder.build();
+
+    let leaf_key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+    let mut leaf_name = X509NameBuilder::new().unwrap();
+    leaf_name
+        .append_entry_by_nid(Nid::COMMONNAME, "localhost")
+        .unwrap();
+    let leaf_name = leaf_name.build();
+    let mut leaf_builder = X509::builder().unwrap();
+    leaf_builder.set_version(2).unwrap();
+    let leaf_serial = BigNum::from_u32(2).unwrap().to_asn1_integer().unwrap();
+    leaf_builder.set_serial_number(&leaf_serial).unwrap();
+    leaf_builder.set_subject_name(&leaf_name).unwrap();
+    leaf_builder.set_issuer_name(&ca_name).unwrap();
+    leaf_builder.set_pubkey(&leaf_key).unwrap();
+    leaf_builder
+        .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+        .unwrap();
+    leaf_builder
+        .set_not_after(&Asn1Time::days_from_now(1).unwrap())
+        .unwrap();
+    let san = SubjectAlternativeName::new()
+        .dns("localhost")
+        .build(&leaf_builder.x509v3_context(Some(&ca_cert), None))
+        .unwrap();
+    leaf_builder.append_extension(san).unwrap();
+    leaf_builder.sign(&ca_key, MessageDigest::sha256()).unwrap();
+    let leaf_cert = leaf_builder.build();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+    acceptor.set_private_key(&leaf_key).unwrap();
+    acceptor.set_certificate(&leaf_cert).unwrap();
+    acceptor.add_extra_chain_cert(ca_cert).unwrap();
+    let acceptor = acceptor.build();
+    let serving = std::thread::spawn(move || {
+        let (tcp, _peer) = listener.accept().unwrap();
+        if let Ok(mut tls) = acceptor.accept(tcp) {
+            reply_and_close(&mut tls, b"private-ca");
+        }
+    });
+
+    let (_, other_root) = build_self_signed_certificate("unrelated-ca");
+    let strict_host = HttpHost::new("updater-test", build_trust_roots(&other_root)).unwrap();
+    let failure = strict_host
+        .get_detailed(HostRequest::file(&build_tls_address(port)))
+        .await
+        .err()
+        .unwrap();
+    serving.join().unwrap();
+
+    let DetailedRequestFailure::UntrustedCertificate { certificate, .. } = failure else {
+        panic!("expected UntrustedCertificate, got {failure:?}");
+    };
+    assert!(
+        !certificate.is_self_signed,
+        "a leaf signed by an untrusted private CA must not be marked is_self_signed"
+    );
+    assert_eq!(certificate.der, leaf_cert.to_der().unwrap());
+    assert!(certificate.subject.contains("CN=localhost"));
+    assert!(certificate.issuer.contains("CN=Private Test CA"));
+}
+
+#[tokio::test]
+async fn pinned_cert_does_not_apply_to_redirect_on_different_origin() {
+    let (origin_key, origin_cert) = build_self_signed_certificate("localhost");
+    let (_, other_root) = build_self_signed_certificate("unrelated-ca");
+
+    // Second server uses the exact same self-signed cert, but on a different port (different origin).
+    let (other_port, other_serving) = serve_tls_once(&origin_key, &origin_cert, |tls| {
+        reply_and_close(tls, b"should-not-trust");
+    });
+    let redirect_location = format!("https://localhost:{other_port}/target");
+    let (origin_port, origin_serving) = serve_tls_once(&origin_key, &origin_cert, move |tls| {
+        read_request(tls);
+        write!(
+            tls,
+            "HTTP/1.1 302 Found\r\nlocation: {redirect_location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let _closed = tls.shutdown();
+    });
+
+    let origin_url = build_tls_address(origin_port);
+    let pinned = PinnedCertificate::for_url(&origin_url, origin_cert.to_der().unwrap()).unwrap();
+    let host = HttpHost::new("updater-test", build_trust_roots(&other_root))
+        .unwrap()
+        .with_pinned(pinned)
+        .unwrap();
+
+    let result = host.get_detailed(HostRequest::file(&origin_url)).await;
+    assert!(matches!(
+        result,
+        Err(DetailedRequestFailure::UntrustedCertificate { port, .. }) if port == other_port
+    ));
+    origin_serving.join().unwrap();
+    other_serving.join().unwrap();
+}

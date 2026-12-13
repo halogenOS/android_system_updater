@@ -70,28 +70,41 @@ impl FolderAddress {
     }
 }
 
-/// An address with its scheme, host, port and path only, as logs and reports show it. A host
-/// can sign an address with a secret in the query, and an address can contain a user name and
-/// password, so `RedactedAddress` leaves out the query, the user name, the password and the
-/// fragment.
+/// An address redacted for logs and reports, without user information, query, or fragment.
+/// [`RedactedAddress::of`] keeps the path; [`RedactedAddress::origin_of`] keeps only the origin
+/// (`scheme://host` or `scheme://host:port` when non-default) so paths that may hold secret
+/// tokens are never logged or persisted.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RedactedAddress(Box<Url>);
+pub struct RedactedAddress(String);
 
 impl RedactedAddress {
-    pub(crate) fn of(address: &Url) -> Self {
+    /// Returns `address` with user information, query, and fragment stripped.
+    #[must_use]
+    pub fn of(address: &Url) -> Self {
         let mut redacted = address.clone();
         redacted.set_query(None);
         redacted.set_fragment(None);
         let _refused_only_by_an_address_that_cannot_hold_user_information = redacted
             .set_username("")
             .and_then(|()| redacted.set_password(None));
-        Self(Box::new(redacted))
+        Self(redacted.into())
+    }
+
+    /// Returns only the origin (`scheme://host`, or `scheme://host:port` when non-default) of
+    /// `address`, stripping path, credentials, query, and fragment.
+    #[must_use]
+    pub fn origin_of(address: &Url) -> Self {
+        let origin = address.origin();
+        if origin.is_tuple() {
+            return Self(origin.ascii_serialization());
+        }
+        Self(format!("{}://", address.scheme()))
     }
 }
 
 impl fmt::Display for RedactedAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        f.write_str(&self.0)
     }
 }
 

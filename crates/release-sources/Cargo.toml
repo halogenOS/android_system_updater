@@ -7,6 +7,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64.workspace = true
 byte-file.workspace = true
 byte-io.workspace = true
 byte-range.workspace = true
@@ -26,11 +27,13 @@ serde.workspace = true
 serde_json.workspace = true
 sha256.workspace = true
 stock-package.workspace = true
+subtle.workspace = true
 tokio.workspace = true
 tower-service.workspace = true
 transfer-retry.workspace = true
 update-core.workspace = true
 url.workspace = true
+zip-records.workspace = true
 
 [dev-dependencies]
 sevenz-rust2 = { workspace = true, features = ["compress"] }
@@ -38,6 +41,7 @@ stock-package = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 update-core = { workspace = true, features = ["testing"] }
+zip.workspace = true
 
 [lints]
 workspace = true

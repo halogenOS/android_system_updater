@@ -71,6 +71,16 @@ impl ByteSpan {
     /// `last` before `length` (RFC 9110 section 14.4).
     #[must_use]
     pub fn parse_content_range(content_range: &HeaderValue) -> Option<Self> {
+        Self::parse_content_range_with_length(content_range).map(|(span, _)| span)
+    }
+
+    /// The span and optional complete length sent by the `Content-Range` field of a 206 response,
+    /// none when the field is not `bytes first-last/length` or `bytes first-last/*` with `first`
+    /// at or before `last` and `last` before `length` (RFC 9110 section 14.4).
+    #[must_use]
+    pub fn parse_content_range_with_length(
+        content_range: &HeaderValue,
+    ) -> Option<(Self, Option<u64>)> {
         let (unit, response) = content_range.to_str().ok()?.split_once(' ')?;
         if !unit.eq_ignore_ascii_case(BYTES_UNIT) {
             return None;
@@ -78,11 +88,17 @@ impl ByteSpan {
         let (included, length) = response.split_once('/')?;
         let (first, last) = included.split_once('-')?;
         let span = Self::through(parse_position(first)?, parse_position(last)?)?;
-        let within_length = match length {
-            "*" => true,
-            length => span.end <= parse_position(length)?,
+        let total = match length {
+            "*" => None,
+            length => {
+                let total = parse_position(length)?;
+                if span.end > total {
+                    return None;
+                }
+                Some(total)
+            }
         };
-        within_length.then_some(span)
+        Some((span, total))
     }
 }
 

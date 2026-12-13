@@ -1128,6 +1128,7 @@ dependencies = [
 name = "release-sources"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "byte-file",
  "byte-io",
  "byte-range",
@@ -1148,12 +1149,15 @@ dependencies = [
  "sevenz-rust2",
  "sha256",
  "stock-package",
+ "subtle",
  "tempfile",
  "tokio",
  "tower-service",
  "transfer-retry",
  "update-core",
  "url",
+ "zip",
+ "zip-records",
 ]
 
 [[package]]
