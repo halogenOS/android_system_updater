@@ -110,8 +110,9 @@ fun deriveMainScreen(
     val outcome = judgeAttempt(record.attempt, readRunningFacts(check, system), status)
     val attemptInEngine = (outcome as? AttemptOutcome.NotApplied)?.attempt?.takeIf { status?.runsPayload == true }
     val installingTarget = session?.target ?: attemptInEngine?.target
-    val persistedLocalStop = record.attempt?.let { attempt ->
-        if (attempt.target !is InstallTarget.LocalPackage || attempt.appliedAt != null) return@let null
+    val persistedPackageStop = record.attempt?.let { attempt ->
+        val isDirectPackage = attempt.target is InstallTarget.LocalPackage || attempt.target is InstallTarget.RemotePackage
+        if (!isDirectPackage || attempt.appliedAt != null) return@let null
         when {
             !attempt.suspendedInEngine && attempt.lastProblem != null ->
                 InstallStop(attempt.target, attempt.lastProblem)
@@ -120,12 +121,13 @@ fun deriveMainScreen(
             else -> null
         }
     }
-    val localStop = installer.lastStop?.takeIf { it.target is InstallTarget.LocalPackage } ?: persistedLocalStop
+    val packageStop = installer.lastStop
+        ?.takeIf { it.target is InstallTarget.LocalPackage || it.target is InstallTarget.RemotePackage }
+        ?: persistedPackageStop
     return when {
         outcome is AttemptOutcome.ReadyToRestart -> MainScreen.Ready(facts, outcome.attempt, record.scheduledNightRestart != null)
         installingTarget != null -> {
             val paused = session == null && attemptInEngine?.suspendedInEngine == true
-            val publishedTag = installingTarget.publishedTag
             MainScreen.Installing(
                 facts = facts,
                 target = installingTarget,
@@ -133,7 +135,7 @@ fun deriveMainScreen(
                 download = session?.download,
                 paused = paused,
                 pauseReason = installer.lastNetworkPause
-                    ?.takeIf { paused && publishedTag != null && it.release.tag == publishedTag }
+                    ?.takeIf { paused && it.target == installingTarget }
                     ?.reason,
                 retrying = session?.retrying == true,
             )
@@ -141,14 +143,18 @@ fun deriveMainScreen(
         outcome is AttemptOutcome.RolledBack -> MainScreen.RolledBack(facts, outcome.attempt)
         report?.offered != null -> {
             val shownStop = installer.lastStop?.takeIf {
-                it.target.matchesRelease(report.offered.tag) || it.target is InstallTarget.LocalPackage
-            } ?: persistedLocalStop
+                it.target.matchesRelease(report.offered.tag) ||
+                    it.target is InstallTarget.LocalPackage ||
+                    it.target is InstallTarget.RemotePackage
+            } ?: persistedPackageStop
             MainScreen.Available(
                 facts = facts,
                 release = report.offered,
                 installsTonight = system.supportsInAppUpdates && record.scheduledNightInstall?.tag == report.offered.tag,
                 stop = shownStop,
-                networkPause = installer.lastNetworkPause?.takeIf { it.release.tag == report.offered.tag }?.reason,
+                networkPause = installer.lastNetworkPause
+                    ?.takeIf { it.target.matchesRelease(report.offered.tag) }
+                    ?.reason,
             )
         }
         else -> MainScreen.UpToDate(
@@ -158,7 +164,7 @@ fun deriveMainScreen(
             lastCheckedAt = record.lastCheckedAt,
             stage = check.stage,
             problem = check.failure?.takeIf { it.channel == record.channel }?.problem,
-            stop = localStop,
+            stop = packageStop,
         )
     }
 }

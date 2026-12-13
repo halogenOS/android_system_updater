@@ -20,6 +20,7 @@ import custom.updater.problem.DaemonFault
 import custom.updater.problem.DaemonUnreachable
 import custom.updater.problem.UpdateProblem
 import custom.updater.problem.technicalSummary
+import custom.updater.problem.withOriginOnlyAddress
 import custom.updater.record.InstallAttempt
 import custom.updater.record.InstallOrigin
 import custom.updater.record.RecordStore
@@ -29,11 +30,13 @@ import custom.updater.release.OfferedRelease
 import custom.updater.release.RunningBuild
 import custom.updater.release.StockHost
 import custom.updater.release.SystemBuild
+import custom.updater.remote.RemoteOtaPackage
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -72,6 +75,16 @@ sealed interface LocalInstallRequest {
     data class Busy(val reason: InstallCannotStart) : LocalInstallRequest
 }
 
+sealed interface UrlInstallRequest {
+    data object Started : UrlInstallRequest
+
+    data object NeedsMobileDataConsent : UrlInstallRequest
+
+    data object NeedsUnmeteredNetwork : UrlInstallRequest
+
+    data class Busy(val reason: InstallCannotStart) : UrlInstallRequest
+}
+
 sealed interface LocalResumeRequest {
     data object Started : LocalResumeRequest
 
@@ -94,7 +107,10 @@ data class PayloadSession(
 
 data class InstallStop(val target: InstallTarget, val problem: UpdateProblem)
 
-data class NetworkPause(val release: OfferedRelease, val reason: NetworkPauseReason)
+data class NetworkPause(val target: InstallTarget, val reason: NetworkPauseReason) {
+    val publishedRelease: OfferedRelease?
+        get() = (target as? InstallTarget.Published)?.release
+}
 
 interface InstallEvents {
     fun onSessionStarted()
@@ -152,6 +168,7 @@ class Installer(
     private val mutableLastNetworkPause = MutableStateFlow<NetworkPause?>(null)
     private var sessionJob: Job? = null
     private var pausing = false
+    private var activeRemoteOta: RemoteOtaPackage? = null
     private val runs = EngineRuns(engine, ::recordCompletionOutsideSession)
 
     val session: StateFlow<PayloadSession?> = mutableSession.asStateFlow()
@@ -198,13 +215,38 @@ class Installer(
             NetworkVerdict.NEEDS_CONSENT -> return InstallRequest.NeedsMobileDataConsent
             NetworkVerdict.NEEDS_UNMETERED_NETWORK -> return InstallRequest.NeedsUnmeteredNetwork
         }
+        activeRemoteOta = null
         startSession(release, origin, mobileDataConsent)
         return InstallRequest.Started
+    }
+
+    fun requestUrlInstall(ota: RemoteOtaPackage, mobileDataConsent: Boolean = false): UrlInstallRequest {
+        assertMainThread()
+        findCannotStart()?.let { return UrlInstallRequest.Busy(it) }
+        if (hasPausedLocalInstall) return UrlInstallRequest.Busy(InstallCannotStart.ANOTHER_INSTALL_RUNS)
+        val verdict = records.record.value.mobileDataPolicy.judge(
+            metered = network.isMetered,
+            consentGiven = mobileDataConsent,
+        )
+        when (verdict) {
+            NetworkVerdict.ALLOWED -> Unit
+            NetworkVerdict.NEEDS_CONSENT -> return UrlInstallRequest.NeedsMobileDataConsent
+            NetworkVerdict.NEEDS_UNMETERED_NETWORK -> return UrlInstallRequest.NeedsUnmeteredNetwork
+        }
+        activeRemoteOta = ota
+        startUrlSession(ota, mobileDataConsent)
+        return UrlInstallRequest.Started
+    }
+
+    fun pausedRemotePackageFor(target: InstallTarget.RemotePackage): RemoteOtaPackage? {
+        assertMainThread()
+        return activeRemoteOta?.takeIf { it.target == target }
     }
 
     fun requestLocalInstall(ota: LocalOtaPackage): LocalInstallRequest {
         assertMainThread()
         findCannotStart()?.let { return LocalInstallRequest.Busy(it) }
+        activeRemoteOta = null
         startLocalSession(ota)
         return LocalInstallRequest.Started
     }
@@ -302,9 +344,33 @@ class Installer(
             records.update { it.withAttemptStarted(target, origin, runningBuild()) }
             events.onSessionStarted()
             coroutineScope {
-                val networkWatch = launch { pauseWhenNetworkForbids(release, origin, mobileDataConsent) }
+                val networkWatch = launch { pauseWhenNetworkForbids(target, origin, mobileDataConsent) }
                 try {
                     runSession(release, previousAttempt, inbox)
+                } finally {
+                    networkWatch.cancel()
+                }
+            }
+        }
+    }
+
+    private fun startUrlSession(ota: RemoteOtaPackage, mobileDataConsent: Boolean) {
+        val target = ota.target
+        val previousAttempt = records.record.value.attempt
+        launchSession(target) { inbox ->
+            records.update {
+                it.withAttemptStarted(
+                    target = target,
+                    origin = InstallOrigin.PERSON,
+                    running = runningBuild(),
+                    payloadFileHashBase64 = ota.fileHashBase64,
+                )
+            }
+            events.onSessionStarted()
+            coroutineScope {
+                val networkWatch = launch { pauseWhenNetworkForbids(target, InstallOrigin.PERSON, mobileDataConsent) }
+                try {
+                    runUrlSession(ota, previousAttempt, inbox)
                 } finally {
                     networkWatch.cancel()
                 }
@@ -425,11 +491,15 @@ class Installer(
                         Log.i(TAG, "update_engine applied local package ${target.displayName} outside a session")
                         markApplied(target, careMapProblem = null)
                     }
+                    is InstallTarget.RemotePackage -> {
+                        Log.i(TAG, "update_engine applied remote package ${target.displayName} outside a session")
+                        markApplied(target, careMapProblem = null)
+                    }
                 }
             }
     }
 
-    private suspend fun pauseWhenNetworkForbids(release: OfferedRelease, origin: InstallOrigin?, mobileDataConsent: Boolean) {
+    private suspend fun pauseWhenNetworkForbids(target: InstallTarget, origin: InstallOrigin?, mobileDataConsent: Boolean) {
         val forbidding = combine(network.meteredChanges, records.record, engine.state) { metered, record, state ->
             record.mobileDataPolicy.judge(metered, mobileDataConsent).takeUnless { state?.status?.isPastDownload == true }
         }
@@ -441,7 +511,7 @@ class Installer(
             NetworkVerdict.ALLOWED -> error("the network watch waits for a verdict other than allowed")
         }
         Log.i(TAG, "the network is metered and the settings forbid it, the install pauses: $reason")
-        val networkPause = NetworkPause(release, reason)
+        val networkPause = NetworkPause(target, reason)
         mutableLastNetworkPause.value = networkPause
         events.onPausedForNetwork(networkPause, origin)
         pause()
@@ -451,7 +521,11 @@ class Installer(
         val target = InstallTarget.Published(release)
         var reopenAllowed = true
         while (true) {
-            val (end, applyStarted) = streamPayload(release, previousAttempt, inbox)
+            val eventsFlow = daemon.openPayload(
+                release.tag,
+                records.record.value.consentedStockHosts,
+            )
+            val (end, applyStarted) = streamPayload(target, previousAttempt, null, eventsFlow, inbox)
             val settled = if (end is SessionEnd.Stopped && applyStarted && engine.state.value?.status == EngineStatus.UPDATED_NEED_REBOOT) {
                 SessionEnd.Applied(end.problem)
             } else {
@@ -478,15 +552,35 @@ class Installer(
         }
     }
 
+    private suspend fun runUrlSession(ota: RemoteOtaPackage, previousAttempt: InstallAttempt?, inbox: Channel<RunEnd>) {
+        val target = ota.target
+        val eventsFlow = daemon.openUrlPayload(ota.url, ota.acceptedCertDer, ota.fileHash)
+        val (end, applyStarted) = streamPayload(target, previousAttempt, ota.fileHashBase64, eventsFlow, inbox)
+        val settled = if (end is SessionEnd.Stopped && applyStarted && engine.state.value?.status == EngineStatus.UPDATED_NEED_REBOOT) {
+            SessionEnd.Applied(end.problem)
+        } else {
+            end
+        }
+        when (settled) {
+            is SessionEnd.Applied -> {
+                activeRemoteOta = null
+                markApplied(target, settled.careMapProblem)
+            }
+            is SessionEnd.Stopped -> {
+                runs.cancel()
+                recordStop(target, settled.problem)
+            }
+        }
+    }
+
     private suspend fun streamPayload(
-        release: OfferedRelease,
+        target: InstallTarget,
         previousAttempt: InstallAttempt?,
+        expectedFileHashBase64: String?,
+        eventsFlow: Flow<PayloadEvent>,
         inbox: Channel<RunEnd>,
     ): Pair<SessionEnd, Boolean> = coroutineScope {
-        val payloadEvents = daemon.openPayload(
-            release.tag,
-            records.record.value.consentedStockHosts,
-        ).produceIn(this)
+        val payloadEvents = eventsFlow.produceIn(this)
         val speed = DownloadSpeed()
         var payload: OpenedPayload? = null
         var runId: Long? = null
@@ -501,7 +595,9 @@ class Installer(
                                 payload = event.payload
                                 null
                             }
-                            is PayloadEvent.Ready -> when (val start = startWriting(event.source, release, previousAttempt, inbox)) {
+                            is PayloadEvent.Ready -> when (
+                                val start = startWriting(event.source, target, previousAttempt, expectedFileHashBase64, inbox)
+                            ) {
                                 is WriteStart.Applying -> {
                                     runId = start.runId
                                     applyStarted = true
@@ -517,11 +613,12 @@ class Installer(
                                 null
                             }
                             is PayloadEvent.Retrying -> {
-                                Log.w(TAG, "updaterd fetches again after ${event.failedTries} tries: ${event.problem.technicalSummary}")
+                                val reported = sanitizeProblemForTarget(target, event.problem)
+                                Log.w(TAG, "updaterd fetches again after ${event.failedTries} tries: ${reported.technicalSummary}")
                                 updateSession { copy(retrying = true) }
                                 null
                             }
-                            is PayloadEvent.Failed -> SessionEnd.Stopped(event.problem)
+                            is PayloadEvent.Failed -> SessionEnd.Stopped(sanitizeProblemForTarget(target, event.problem))
                         }
                     }
                     inbox.onReceive { ended ->
@@ -545,11 +642,12 @@ class Installer(
 
     private suspend fun startWriting(
         source: PayloadSource,
-        release: OfferedRelease,
+        target: InstallTarget,
         previousAttempt: InstallAttempt?,
+        expectedFileHashBase64: String?,
         inbox: Channel<RunEnd>,
     ): WriteStart {
-        when (val prep = prepareEngineForApply(InstallTarget.Published(release), previousAttempt)) {
+        when (val prep = prepareEngineForApply(target, previousAttempt, expectedFileHashBase64)) {
             EnginePrepare.AlreadyApplied -> return WriteStart.AlreadyApplied
             is EnginePrepare.Refused -> return WriteStart.Refused(prep.problem)
             EnginePrepare.Ready -> Unit
@@ -606,11 +704,15 @@ class Installer(
     }
 
     private suspend fun recordStop(target: InstallTarget, problem: UpdateProblem) {
-        Log.e(TAG, "the install of ${target.displayName} stopped: ${problem.technicalSummary}")
-        records.update { it.withAttemptProblem(problem) }
-        mutableLastStop.value = InstallStop(target, problem)
-        events.onStopped(target, problem)
+        val sanitized = sanitizeProblemForTarget(target, problem)
+        Log.e(TAG, "the install of ${target.displayName} stopped: ${sanitized.technicalSummary}")
+        records.update { it.withAttemptProblem(sanitized) }
+        mutableLastStop.value = InstallStop(target, sanitized)
+        events.onStopped(target, sanitized)
     }
+
+    private fun sanitizeProblemForTarget(target: InstallTarget, problem: UpdateProblem): UpdateProblem =
+        if (target is InstallTarget.RemotePackage) problem.withOriginOnlyAddress() else problem
 
     private suspend fun reportApplied(payload: OpenedPayload?): SessionEnd.Applied {
         val report = payload?.reportApplied() ?: AppliedReport.Refused(
@@ -629,6 +731,10 @@ class Installer(
         is InstallTarget.Published -> previous.target.matchesRelease(next.release.tag)
         is InstallTarget.LocalPackage ->
             previous.target is InstallTarget.LocalPackage &&
+                payloadFileHashBase64 != null &&
+                previous.payloadFileHashBase64 == payloadFileHashBase64
+        is InstallTarget.RemotePackage ->
+            previous.target is InstallTarget.RemotePackage &&
                 payloadFileHashBase64 != null &&
                 previous.payloadFileHashBase64 == payloadFileHashBase64
     }
@@ -663,8 +769,15 @@ private fun UpdaterRecord.withAttemptStarted(
     payloadFileHashBase64: String? = null,
 ): UpdaterRecord {
     val publishedTag = target.publishedTag
-    val continued = publishedTag?.let { tag ->
-        attempt?.takeIf { it.target.matchesRelease(tag) && it.appliedAt == null }
+    val continued = when {
+        publishedTag != null -> attempt?.takeIf { it.target.matchesRelease(publishedTag) && it.appliedAt == null }
+        target is InstallTarget.RemotePackage && payloadFileHashBase64 != null ->
+            attempt?.takeIf {
+                it.target is InstallTarget.RemotePackage &&
+                    it.appliedAt == null &&
+                    it.payloadFileHashBase64 == payloadFileHashBase64
+            }
+        else -> null
     }
     val started = continued?.copy(
         origin = origin ?: continued.origin,

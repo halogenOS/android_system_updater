@@ -12,6 +12,7 @@ import custom.updater.install.InstallCannotStart
 import custom.updater.install.InstallRequest
 import custom.updater.install.LocalInstallRequest
 import custom.updater.install.LocalResumeRequest
+import custom.updater.install.UrlInstallRequest
 import custom.updater.local.LocalOtaInspection
 import custom.updater.local.LocalOtaPackage
 import custom.updater.problem.UpdateProblem
@@ -21,12 +22,16 @@ import custom.updater.record.InstallOrigin
 import custom.updater.record.InstallSchedule
 import custom.updater.record.MobileDataPolicy
 import custom.updater.record.UpdaterRecord
+import custom.updater.release.ByteCount
 import custom.updater.release.InstallTarget
 import custom.updater.release.LocalPackageReason
 import custom.updater.release.OfferedRelease
 import custom.updater.release.ReleaseTag
 import custom.updater.release.StockHost
 import custom.updater.release.UpdateChannel
+import custom.updater.remote.RemoteOtaPackage
+import custom.updater.remote.UntrustedCertificateInfo
+import custom.updater.remote.UrlInspectOutcome
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,6 +43,26 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+sealed interface UrlEntryError {
+    data class Invalid(val reason: LocalPackageReason) : UrlEntryError
+
+    data class Failed(val problem: UpdateProblem) : UrlEntryError
+}
+
+sealed interface MobileDataTarget {
+    val downloadSize: ByteCount
+
+    data class Published(val release: OfferedRelease) : MobileDataTarget {
+        override val downloadSize: ByteCount
+            get() = release.downloadSize
+    }
+
+    data class Remote(val target: InstallTarget.RemotePackage) : MobileDataTarget {
+        override val downloadSize: ByteCount
+            get() = target.payloadSize
+    }
+}
+
 sealed interface UpdaterDialog {
     data class StockHostConsent(
         val release: OfferedRelease,
@@ -48,7 +73,7 @@ sealed interface UpdaterDialog {
 
     data object ClearStockHostConsent : UpdaterDialog
 
-    data class MobileDataConsent(val release: OfferedRelease) : UpdaterDialog
+    data class MobileDataConsent(val target: MobileDataTarget) : UpdaterDialog
 
     data object WifiNeeded : UpdaterDialog
 
@@ -59,6 +84,21 @@ sealed interface UpdaterDialog {
     data class ConfirmLocalInstall(val target: InstallTarget.LocalPackage) : UpdaterDialog
 
     data class LocalPackageInvalid(val reason: LocalPackageReason) : UpdaterDialog
+
+    data class EnterUrl(
+        val initialUrl: String = "",
+        val error: UrlEntryError? = null,
+        val inspecting: Boolean = false,
+    ) : UpdaterDialog {
+        override fun toString(): String = "EnterUrl(url=<hidden>, error=$error, inspecting=$inspecting)"
+    }
+
+    data class UntrustedCertificate(val certificate: UntrustedCertificateInfo) : UpdaterDialog
+
+    data class ConfirmUrlInstall(
+        val target: InstallTarget.RemotePackage,
+        val usedCustomCertificate: Boolean,
+    ) : UpdaterDialog
 
     data class NotificationInstallChanged(val requestedTag: ReleaseTag, val replacement: OfferedRelease) : UpdaterDialog
 
@@ -72,6 +112,9 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
     private var inspectionJob: Job? = null
     private var notificationInstallJob: Job? = null
     private var pendingLocalPackage: LocalOtaPackage? = null
+    private var pendingUrlPackage: RemoteOtaPackage? = null
+    private var pendingUntrustedUrl: String? = null
+    private var pendingUntrustedCertDer: ByteArray? = null
     private var lastMobileDataConsentTag: ReleaseTag? = null
 
     val dialog: StateFlow<UpdaterDialog?> = mutableDialog.asStateFlow()
@@ -142,8 +185,93 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
                 mobileDataConsent = mobileDataConsent,
                 scheduleTonight = false,
             )
-            InstallRequest.NeedsMobileDataConsent -> UpdaterDialog.MobileDataConsent(release)
+            InstallRequest.NeedsMobileDataConsent -> UpdaterDialog.MobileDataConsent(MobileDataTarget.Published(release))
             InstallRequest.NeedsUnmeteredNetwork -> UpdaterDialog.WifiNeeded
+        }
+    }
+
+    fun openUrlInstall(initialUrl: String = "") {
+        inspectionJob?.cancel()
+        pendingUrlPackage = null
+        pendingUntrustedUrl = null
+        pendingUntrustedCertDer = null
+        mutableDialog.value = UpdaterDialog.EnterUrl(initialUrl = initialUrl)
+    }
+
+    fun inspectUrl(rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) {
+            mutableDialog.value = UpdaterDialog.EnterUrl(
+                initialUrl = trimmed,
+                error = UrlEntryError.Invalid(LocalPackageReason.INVALID_URL),
+            )
+            return
+        }
+        runUrlInspection(trimmed, acceptedCertDer = null)
+    }
+
+    fun acceptUntrustedCertificate() {
+        val url = pendingUntrustedUrl ?: return
+        val certDer = pendingUntrustedCertDer ?: return
+        pendingUntrustedUrl = null
+        pendingUntrustedCertDer = null
+        runUrlInspection(url, acceptedCertDer = certDer)
+    }
+
+    private fun runUrlInspection(url: String, acceptedCertDer: ByteArray?) {
+        inspectionJob?.cancel()
+        pendingUrlPackage = null
+        mutableDialog.value = UpdaterDialog.EnterUrl(initialUrl = url, inspecting = true)
+        inspectionJob = viewModelScope.launch {
+            mutableDialog.value = when (val outcome = updater.inspectUrl(url, acceptedCertDer)) {
+                is UrlInspectOutcome.Ready -> {
+                    pendingUrlPackage = outcome.ota
+                    UpdaterDialog.ConfirmUrlInstall(outcome.ota.target, outcome.ota.usedCustomCertificate)
+                }
+                is UrlInspectOutcome.UntrustedCertificate -> {
+                    pendingUntrustedUrl = outcome.url
+                    pendingUntrustedCertDer = outcome.certificate.der.copyOf()
+                    UpdaterDialog.UntrustedCertificate(outcome.certificate)
+                }
+                is UrlInspectOutcome.Invalid -> UpdaterDialog.EnterUrl(
+                    initialUrl = url,
+                    error = UrlEntryError.Invalid(outcome.reason),
+                )
+                is UrlInspectOutcome.Failed -> UpdaterDialog.EnterUrl(
+                    initialUrl = url,
+                    error = UrlEntryError.Failed(outcome.problem),
+                )
+            }
+        }
+    }
+
+    fun confirmUrlInstall(mobileDataConsent: Boolean = false) {
+        val ota = pendingUrlPackage ?: return
+        when (val request = updater.installer.requestUrlInstall(ota, mobileDataConsent)) {
+            UrlInstallRequest.Started -> {
+                pendingUrlPackage = null
+                mutableDialog.value = null
+            }
+            UrlInstallRequest.NeedsMobileDataConsent ->
+                mutableDialog.value = UpdaterDialog.MobileDataConsent(MobileDataTarget.Remote(ota.target))
+            UrlInstallRequest.NeedsUnmeteredNetwork -> {
+                pendingUrlPackage = null
+                mutableDialog.value = UpdaterDialog.WifiNeeded
+            }
+            is UrlInstallRequest.Busy -> {
+                pendingUrlPackage = null
+                mutableDialog.value = UpdaterDialog.InstallBusy(request.reason)
+            }
+        }
+    }
+
+    fun retryRemoteInstall(target: InstallTarget.RemotePackage) {
+        val saved = updater.installer.pausedRemotePackageFor(target)
+        if (saved != null) {
+            pendingUrlPackage = saved
+            confirmUrlInstall()
+        } else {
+            openUrlInstall()
         }
     }
 
@@ -235,6 +363,7 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
                     is LocalResumeRequest.Busy -> UpdaterDialog.InstallBusy(request.reason)
                 }
             }
+            is InstallTarget.RemotePackage -> retryRemoteInstall(target)
         }
     }
 
@@ -279,7 +408,11 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
     }
 
     fun dismissDialog() {
+        inspectionJob?.cancel()
         pendingLocalPackage = null
+        pendingUrlPackage = null
+        pendingUntrustedUrl = null
+        pendingUntrustedCertDer = null
         mutableDialog.value = null
     }
 

@@ -42,7 +42,7 @@ data class InstallProgress(
 
 fun readInstallProgress(target: InstallTarget, session: PayloadSession?, engine: EngineState?): InstallProgress {
     val transfer = when (target) {
-        is InstallTarget.Published -> InstallTransfer.STREAMED
+        is InstallTarget.Published, is InstallTarget.RemotePackage -> InstallTransfer.STREAMED
         is InstallTarget.LocalPackage -> InstallTransfer.LOCAL
     }
     if (session?.writing == false || engine == null) {

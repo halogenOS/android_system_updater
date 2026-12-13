@@ -32,6 +32,8 @@ import custom.updater.record.RecordStore
 import custom.updater.release.InstallTarget
 import custom.updater.release.ReleaseTag
 import custom.updater.release.SystemBuild
+import custom.updater.remote.UrlInspectOutcome
+import custom.updater.remote.validateForSystem
 import custom.updater.schedule.AutomaticUpdates
 import custom.updater.schedule.SettingsEditor
 import custom.updater.schedule.UpdateJobs
@@ -121,6 +123,17 @@ class Updater(context: Context, val scope: CoroutineScope) {
 
     suspend fun inspectLocalPackage(uri: Uri): LocalOtaInspection = localInspector.inspect(uri)
 
+    suspend fun inspectUrl(url: String, acceptedCertDer: ByteArray? = null): UrlInspectOutcome =
+        when (val outcome = daemon.inspectUrl(url, acceptedCertDer)) {
+            is UrlInspectOutcome.Ready -> outcome.ota.validateForSystem(system)
+                ?.let(UrlInspectOutcome::Invalid)
+                ?: outcome
+            is UrlInspectOutcome.UntrustedCertificate,
+            is UrlInspectOutcome.Invalid,
+            is UrlInspectOutcome.Failed,
+            -> outcome
+        }
+
     private inner class AppInstallEvents(private val context: Context) : InstallEvents {
         override fun onSessionStarted() {
             notifications.clearStatus()
@@ -139,9 +152,10 @@ class Updater(context: Context, val scope: CoroutineScope) {
 
         override fun onPausedForNetwork(pause: NetworkPause, origin: InstallOrigin?) {
             val retryOrigin = origin?.nightScheduleOrigin
-            if (retryOrigin != null) {
+            val publishedRelease = pause.publishedRelease
+            if (retryOrigin != null && publishedRelease != null) {
                 if (retryOrigin.isPermitted(records.record.value.automaticUpdatesEnabled)) {
-                    scope.launch { automatic.installTonight(pause.release, retryOrigin) }
+                    scope.launch { automatic.installTonight(publishedRelease, retryOrigin) }
                 }
             } else {
                 notifications.showPausedForNetwork(pause.reason)

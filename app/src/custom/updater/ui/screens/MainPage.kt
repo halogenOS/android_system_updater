@@ -77,6 +77,7 @@ fun MainPage(
     model: UpdaterViewModel,
     openSettings: () -> Unit,
     pickLocalZip: () -> Unit,
+    openUrlInstall: () -> Unit,
     onBack: () -> Unit,
 ) {
     val look = screen.look
@@ -92,7 +93,7 @@ fun MainPage(
                     is MainScreen.Available -> AvailableCard(screen, model)
                     is MainScreen.Installing -> InstallingCard(screen, model)
                     is MainScreen.Ready -> ReadyCard(screen, model)
-                    is MainScreen.RolledBack -> RolledBackCard(screen, model, pickLocalZip)
+                    is MainScreen.RolledBack -> RolledBackCard(screen, model, pickLocalZip, openUrlInstall)
                     is MainScreen.UpToDate -> UpToDateCard(screen, model)
                 }
             }
@@ -111,11 +112,11 @@ fun MainPage(
             )
         }
         when (screen) {
-            is MainScreen.Available -> AvailableItems(screen, model, openSettings, pickLocalZip)
+            is MainScreen.Available -> AvailableItems(screen, model, openSettings, pickLocalZip, openUrlInstall)
             is MainScreen.Installing -> InstallingItems(screen, openSettings)
             is MainScreen.Ready -> ReadyItems(screen, openSettings)
-            is MainScreen.RolledBack -> RolledBackItems(screen, openSettings, pickLocalZip)
-            is MainScreen.UpToDate -> UpToDateItems(screen, model, openSettings, pickLocalZip)
+            is MainScreen.RolledBack -> RolledBackItems(screen, openSettings, pickLocalZip, openUrlInstall)
+            is MainScreen.UpToDate -> UpToDateItems(screen, model, openSettings, pickLocalZip, openUrlInstall)
         }
     }
 }

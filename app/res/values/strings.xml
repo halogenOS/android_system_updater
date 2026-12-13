@@ -181,17 +181,45 @@
     <string name="local_package_invalid_title">Can\'t install this file</string>
     <string name="problem_local_cannot_open">Could not open the selected file.</string>
     <string name="problem_local_not_seekable">This file cannot be read directly from its location. Download it to device storage first.</string>
-    <string name="problem_local_invalid_archive">This file is not a valid update package.</string>
+    <string name="problem_local_invalid_archive">This is not a valid update package.</string>
     <string name="problem_local_missing_payload">This ZIP file does not contain an update payload.</string>
     <string name="problem_local_payload_compressed">The update payload inside this ZIP is compressed and cannot be installed directly.</string>
-    <string name="problem_local_missing_properties">This ZIP file is missing required update metadata.</string>
+    <string name="problem_local_missing_properties">This ZIP file is missing payload properties.</string>
     <string name="problem_local_missing_metadata">This ZIP file is missing Android update metadata.</string>
+    <string name="problem_local_incomplete_metadata">This update package is missing required device or build information.</string>
     <string name="problem_local_not_ab_package">This package is not an A/B system update.</string>
     <string name="problem_local_device_differs">This update package is for a different device.</string>
     <string name="problem_local_build_differs">This incremental update requires a different base build.</string>
     <string name="problem_local_older_than_running">This update package is older than the currently installed build.</string>
-    <string name="problem_local_package_changed">The selected file changed before installation started.</string>
+    <string name="problem_local_package_changed">The update package changed before installation started.</string>
     <string name="problem_local_unusable">This local update package cannot be installed.</string>
+
+    <string name="url_install_title">Install from URL</string>
+    <string name="url_install_summary">Stream an update ZIP directly over HTTPS</string>
+    <string name="url_enter_hint">Enter the HTTPS address of an A/B update ZIP. The package streams directly without saving a copy first.</string>
+    <string name="url_enter_label">Package URL</string>
+    <string name="url_enter_placeholder" translatable="false">https://example.com/ota.zip</string>
+    <string name="url_enter_inspecting">Checking package…</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_enter_url">Enter URL</string>
+    <string name="url_cert_self_signed_title">Accept self-signed certificate?</string>
+    <string name="url_cert_untrusted_title">Accept untrusted certificate?</string>
+    <string name="url_cert_disclaimer">This server\'s certificate is not trusted by Android, so the updater cannot verify who runs this server. Accepting trusts only this exact certificate for this install. Package details shown before installation come from the unverified archive header; on official builds, Android verifies the update package\'s cryptographic signature before applying it.</string>
+    <string name="url_cert_host">Host</string>
+    <string name="url_cert_subject">Subject</string>
+    <string name="url_cert_issuer">Issuer</string>
+    <string name="url_cert_valid">Valid</string>
+    <string name="url_cert_valid_range"><xliff:g id="from" example="Dec 13 00:00:00 2026 GMT">%1$s</xliff:g> – <xliff:g id="to" example="Dec 13 00:00:00 2027 GMT">%2$s</xliff:g></string>
+    <string name="url_cert_sha256">SHA-256 fingerprint</string>
+    <string name="url_cert_sans">Alternative names</string>
+    <string name="url_cert_reason">Verification error</string>
+    <string name="action_accept_certificate">Accept &amp; continue</string>
+    <string name="url_confirm_title">Install update from URL?</string>
+    <string name="url_confirm_host">Host</string>
+    <string name="url_confirm_certificate">Certificate</string>
+    <string name="url_confirm_certificate_custom">Accepted for this install only</string>
+    <string name="problem_url_invalid_url">Enter a valid HTTPS URL (starting with https://).</string>
+    <string name="problem_url_range_not_supported">This server does not support HTTP byte-range requests required for streaming.</string>
 
     <string name="problem_with_next_step"><xliff:g id="cause" example="Could not connect to api.github.com.">%1$s</xliff:g> <xliff:g id="next_step" example="Check your internet connection and try again.">%2$s</xliff:g></string>
     <string name="problem_host_rate_limited"><xliff:g id="host" example="api.github.com">%1$s</xliff:g> is temporarily rate-limiting requests.</string>

@@ -4,6 +4,7 @@
 package custom.updater.record
 
 import android.util.Log
+import custom.updater.problem.withOriginOnlyAddress
 import custom.updater.release.ByteCount
 import custom.updater.release.InstallTarget
 import custom.updater.release.OfferedRelease
@@ -60,6 +61,7 @@ private object TargetKey {
     const val DOWNLOAD_SIZE = "downloadSize"
     const val STOCK_FIRMWARE_HOSTS = "stockFirmwareHosts"
     const val DISPLAY_NAME = "displayName"
+    const val HOST = "host"
     const val DEVICE = "device"
     const val POST_BUILD = "postBuild"
     const val BUILT_AT = "builtAtMillis"
@@ -69,6 +71,7 @@ private object TargetKey {
 private enum class TargetKind(val stored: String) {
     PUBLISHED("PUBLISHED"),
     LOCAL("LOCAL"),
+    REMOTE("REMOTE"),
 }
 
 private val UpdateChannel.stored: String
@@ -137,7 +140,14 @@ private fun encodeAttempt(attempt: InstallAttempt): JSONObject = JSONObject().ap
     put(AttemptKey.STARTED_AT, attempt.startedAt.toEpochMilli())
     attempt.payloadFileHashBase64?.let { put(AttemptKey.PAYLOAD_FILE_HASH, it) }
     attempt.appliedAt?.let { put(AttemptKey.APPLIED_AT, it.toEpochMilli()) }
-    attempt.lastProblem?.let { put(AttemptKey.LAST_PROBLEM, encodeProblem(it)) }
+    attempt.lastProblem?.let { problem ->
+        val sanitized = if (attempt.target is InstallTarget.RemotePackage) {
+            problem.withOriginOnlyAddress()
+        } else {
+            problem
+        }
+        put(AttemptKey.LAST_PROBLEM, encodeProblem(sanitized))
+    }
     put(AttemptKey.ROLLED_BACK_NOTIFIED, attempt.rolledBackNotified)
     put(AttemptKey.SUSPENDED_IN_ENGINE, attempt.suspendedInEngine)
 }
@@ -158,6 +168,16 @@ private fun encodeTarget(target: InstallTarget): JSONObject = JSONObject().apply
         is InstallTarget.LocalPackage -> {
             put(TargetKey.TARGET_KIND, TargetKind.LOCAL.stored)
             put(TargetKey.DISPLAY_NAME, target.displayName)
+            target.device?.let { put(TargetKey.DEVICE, it) }
+            target.postBuild?.let { put(TargetKey.POST_BUILD, it) }
+            target.builtAt?.let { put(TargetKey.BUILT_AT, it.toEpochMilli()) }
+            target.securityPatch?.let { put(TargetKey.SECURITY_PATCH, it.toString()) }
+            put(TargetKey.PAYLOAD_SIZE, target.payloadSize.bytes)
+        }
+        is InstallTarget.RemotePackage -> {
+            put(TargetKey.TARGET_KIND, TargetKind.REMOTE.stored)
+            put(TargetKey.DISPLAY_NAME, target.displayName)
+            put(TargetKey.HOST, target.host)
             target.device?.let { put(TargetKey.DEVICE, it) }
             target.postBuild?.let { put(TargetKey.POST_BUILD, it) }
             target.builtAt?.let { put(TargetKey.BUILT_AT, it.toEpochMilli()) }
@@ -235,6 +255,7 @@ private fun decodeTarget(json: JSONObject): InstallTarget? {
     return when (TargetKind.entries.firstOrNull { it.stored == kindText }) {
         TargetKind.PUBLISHED -> decodePublishedTarget(json)
         TargetKind.LOCAL -> decodeLocalTarget(json)
+        TargetKind.REMOTE -> decodeRemoteTarget(json)
         null -> null
     }
 }
@@ -264,6 +285,22 @@ private fun decodeLocalTarget(json: JSONObject): InstallTarget.LocalPackage? {
     if (displayName == null || payloadSize == null) return null
     return InstallTarget.LocalPackage(
         displayName = displayName,
+        device = json.readString(TargetKey.DEVICE),
+        postBuild = json.readString(TargetKey.POST_BUILD),
+        builtAt = json.readInstant(TargetKey.BUILT_AT),
+        securityPatch = json.readString(TargetKey.SECURITY_PATCH)?.let(::parseDate),
+        payloadSize = ByteCount(payloadSize),
+    )
+}
+
+private fun decodeRemoteTarget(json: JSONObject): InstallTarget.RemotePackage? {
+    val displayName = json.readString(TargetKey.DISPLAY_NAME)?.takeIf(String::isNotBlank)
+    val host = json.readString(TargetKey.HOST)?.takeIf(String::isNotBlank)
+    val payloadSize = json.readLong(TargetKey.PAYLOAD_SIZE)?.takeIf { it >= 0 }
+    if (displayName == null || host == null || payloadSize == null) return null
+    return InstallTarget.RemotePackage(
+        displayName = displayName,
+        host = host,
         device = json.readString(TargetKey.DEVICE),
         postBuild = json.readString(TargetKey.POST_BUILD),
         builtAt = json.readInstant(TargetKey.BUILT_AT),

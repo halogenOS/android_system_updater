@@ -11,8 +11,11 @@ import android.util.Log
 import custom.updater.IPayload
 import custom.updater.IPayloadListener
 import custom.updater.IUpdater
+import custom.updater.IUrlInspectListener
+import custom.updater.IUrlInspection
 import custom.updater.PayloadLocation
 import custom.updater.Problem
+import custom.updater.UrlInspectResult
 import custom.updater.binder.ServiceFinder
 import custom.updater.binder.ServiceLookup
 import custom.updater.engine.PayloadSource
@@ -23,6 +26,8 @@ import custom.updater.release.ChannelReport
 import custom.updater.release.ReleaseTag
 import custom.updater.release.StockHost
 import custom.updater.release.UpdateChannel
+import custom.updater.remote.UrlInspectOutcome
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
@@ -133,9 +138,75 @@ class UpdaterDaemon(private val io: CoroutineDispatcher, private val finder: Ser
         AppliedReport.Refused(UpdateProblem.DaemonUnavailable(DaemonUnreachable.CALL_REFUSED))
     }
 
-    fun openPayload(tag: ReleaseTag, allowedStockHosts: Set<StockHost>): Flow<PayloadEvent> = channelFlow {
-        val reports = Channel<PayloadReport>(Channel.UNLIMITED)
+    suspend fun inspectUrl(url: String, acceptedCertDer: ByteArray? = null): UrlInspectOutcome {
+        val cert = acceptedCertDer ?: ByteArray(0)
+        val outcome = CompletableDeferred<UrlInspectOutcome>()
+        val listener = object : IUrlInspectListener.Stub() {
+            override fun onResult(result: UrlInspectResult) {
+                outcome.complete(result.toOutcome(url, acceptedCertDer))
+            }
+
+            override fun onCancelled() {
+                outcome.cancel()
+            }
+        }
+        val death = IBinder.DeathRecipient {
+            outcome.complete(
+                UrlInspectOutcome.Failed(UpdateProblem.DaemonUnavailable(DaemonUnreachable.ENDED_DURING_CALL)),
+            )
+        }
+        val inspection = AtomicReference<IUrlInspection?>(null)
+        try {
+            val started = askDaemon { updater ->
+                updater.inspectUrl(url, cert, listener).also { handle ->
+                    handle.asBinder().linkToDeath(death, 0)
+                    inspection.set(handle)
+                }
+            }
+            return when (started) {
+                is DaemonAnswer.Answered -> outcome.await()
+                is DaemonAnswer.Failed -> UrlInspectOutcome.Failed(started.problem)
+            }
+        } finally {
+            inspection.getAndSet(null)?.let { handle ->
+                handle.asBinder().unlinkToDeath(death, 0)
+                if (!outcome.isCompleted) {
+                    withContext(NonCancellable + io) {
+                        try {
+                            handle.cancel()
+                        } catch (failure: RemoteException) {
+                            Log.w(TAG, "could not cancel URL inspection in updaterd", failure)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun openPayload(tag: ReleaseTag, allowedStockHosts: Set<StockHost>): Flow<PayloadEvent> {
         val allowed = allowedStockHosts.sorted().map(StockHost::value).toTypedArray()
+        return openPayloadFlow(label = tag.text) { updater, listener ->
+            updater.openPayload(tag.text, allowed, listener)
+        }
+    }
+
+    fun openUrlPayload(
+        url: String,
+        acceptedCertDer: ByteArray?,
+        expectedFileHash: ByteArray,
+    ): Flow<PayloadEvent> {
+        val cert = acceptedCertDer ?: ByteArray(0)
+        val hash = expectedFileHash.copyOf()
+        return openPayloadFlow(label = "remote package") { updater, listener ->
+            updater.openUrlPayload(url, cert, hash, listener)
+        }
+    }
+
+    private fun openPayloadFlow(
+        label: String,
+        open: (IUpdater, IPayloadListener) -> IPayload,
+    ): Flow<PayloadEvent> = channelFlow {
+        val reports = Channel<PayloadReport>(Channel.UNLIMITED)
         fun deliver(read: () -> PayloadEvent) {
             val event = readAnswer(read) ?: PayloadEvent.Failed(UpdateProblem.DaemonUnavailable(DaemonUnreachable.ANSWER_UNKNOWN))
             reports.deliver(PayloadReport.Event(event))
@@ -155,7 +226,7 @@ class UpdaterDaemon(private val io: CoroutineDispatcher, private val finder: Ser
         val opened = CompletableDeferred<OpenedPayload>()
         try {
             val opening = askDaemon { updater ->
-                OpenedPayload.watched(updater.openPayload(tag.text, allowed, listener), io, death).also(opened::complete)
+                OpenedPayload.watched(open(updater, listener), io, death).also(opened::complete)
             }
             when (opening) {
                 is DaemonAnswer.Answered -> {
@@ -171,7 +242,7 @@ class UpdaterDaemon(private val io: CoroutineDispatcher, private val finder: Ser
                                 if (ready) {
                                     Log.w(TAG, "updaterd died after the payload was ready, update_engine reports how its run ends")
                                 } else {
-                                    Log.e(TAG, "updaterd died before the payload of $tag was ready")
+                                    Log.e(TAG, "updaterd died before the payload of $label was ready")
                                     send(PayloadEvent.Failed(UpdateProblem.DaemonUnavailable(DaemonUnreachable.ENDED_DURING_CALL)))
                                 }
                         }

@@ -122,7 +122,7 @@ class UpdateNotifications(private val context: Context) {
     fun showStopped(target: InstallTarget, problem: UpdateProblem) = showStatus(
         title = context.getString(R.string.install_stopped),
         text = when (target) {
-            is InstallTarget.Published -> context.formatProblem(problem)
+            is InstallTarget.Published, is InstallTarget.RemotePackage -> context.formatProblem(problem)
             is InstallTarget.LocalPackage -> context.formatLocalProblem(problem)
         },
     )

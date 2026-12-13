@@ -58,6 +58,7 @@ fun UpdaterApp(model: UpdaterViewModel, onLeave: () -> Unit) {
             model = model,
             openSettings = { route = UpdaterRoute.SETTINGS },
             pickLocalZip = { localZipPicker.launch(ZIP_MIME_TYPES) },
+            openUrlInstall = { model.openUrlInstall() },
             onBack = onLeave,
         )
         UpdaterRoute.SETTINGS -> SettingsPage(

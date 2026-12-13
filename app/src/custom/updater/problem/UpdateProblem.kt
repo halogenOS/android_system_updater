@@ -122,6 +122,23 @@ data class HostReport(val address: String, val answer: HostAnswer) {
         } catch (malformed: URISyntaxException) {
             null
         } ?: address
+
+    fun withOriginOnlyAddress(): HostReport = copy(address = redactToOrigin(address))
+}
+
+internal fun redactToOrigin(address: String): String = try {
+    val uri = URI(address)
+    val scheme = uri.scheme
+    val host = uri.host
+    if (scheme != null && host != null) {
+        val port = uri.port
+        val omitPort = port == -1 || (scheme.equals("https", ignoreCase = true) && port == 443)
+        if (omitPort) "$scheme://$host" else "$scheme://$host:$port"
+    } else {
+        address
+    }
+} catch (_: URISyntaxException) {
+    address
 }
 
 enum class DaemonFault(val isTemporary: Boolean) {
@@ -198,6 +215,13 @@ sealed interface UpdateProblem {
 
     /** This app failed inside, and it logged the cause. */
     data object AppFailed : UpdateProblem
+}
+
+fun UpdateProblem.withOriginOnlyAddress(): UpdateProblem = when (this) {
+    is UpdateProblem.HostUnreachable -> copy(report = report.withOriginOnlyAddress())
+    is UpdateProblem.HostRefused -> copy(report = report.withOriginOnlyAddress())
+    is UpdateProblem.HostSentOtherBytes -> copy(report = report.withOriginOnlyAddress())
+    else -> this
 }
 
 val UpdateProblem.isTemporary: Boolean

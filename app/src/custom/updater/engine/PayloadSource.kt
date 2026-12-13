@@ -14,6 +14,7 @@ class PayloadSource(
     val metadataSize: ByteCount,
     val authorization: String,
     val downloadRetries: Int,
+    val metadataHashBase64: String? = null,
 ) {
     override fun toString(): String = "PayloadSource(url=<hidden>, size=$size)"
 }
@@ -35,13 +36,14 @@ class LocalPayloadSource(
  * (kPayloadPropertyFileHash and the ones after it), read 2026-12-05.
  */
 internal val PayloadSource.engineHeaders: Array<String>
-    get() = arrayOf(
+    get() = listOfNotNull(
         "FILE_HASH=$fileHashBase64",
         "FILE_SIZE=${size.bytes}",
+        metadataHashBase64?.let { "METADATA_HASH=$it" },
         "METADATA_SIZE=${metadataSize.bytes}",
         "AUTHORIZATION=$authorization",
         "DOWNLOAD_RETRY=$downloadRetries",
-    )
+    ).toTypedArray()
 
 internal val LocalPayloadSource.engineHeaders: Array<String>
     get() = arrayOf(

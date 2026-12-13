@@ -161,7 +161,12 @@ fun ReadyCard(screen: MainScreen.Ready, model: UpdaterViewModel) {
 }
 
 @Composable
-fun RolledBackCard(screen: MainScreen.RolledBack, model: UpdaterViewModel, pickLocalZip: () -> Unit) {
+fun RolledBackCard(
+    screen: MainScreen.RolledBack,
+    model: UpdaterViewModel,
+    pickLocalZip: () -> Unit,
+    openUrlInstall: () -> Unit,
+) {
     val attempt = screen.attempt
     VesselHead(MarkShape.CLOVER4, UpdaterIcon.HISTORY, tag = attempt.target.kind) {
         StateHeading(stringResource(R.string.state_rolled_back))
@@ -175,6 +180,8 @@ fun RolledBackCard(screen: MainScreen.RolledBack, model: UpdaterViewModel, pickL
                     FloorButton(stringResource(R.string.action_install_again), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, { model.install(target.release) })
                 is InstallTarget.LocalPackage ->
                     FloorButton(stringResource(R.string.action_choose_another_file), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, pickLocalZip)
+                is InstallTarget.RemotePackage ->
+                    FloorButton(stringResource(R.string.action_enter_url), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, openUrlInstall)
             }.takeIf { screen.facts.supportsInAppUpdates },
             FloorButton(stringResource(R.string.action_show_details), UpdaterIcon.NOTES, ButtonEmphasis.TONAL, { model.showDetails(attempt) }),
         ),

@@ -170,11 +170,14 @@ fun Context.formatLocalPackageReason(reason: LocalPackageReason?): String = getS
     when (reason) {
         LocalPackageReason.CANNOT_OPEN -> R.string.problem_local_cannot_open
         LocalPackageReason.NOT_SEEKABLE -> R.string.problem_local_not_seekable
+        LocalPackageReason.INVALID_URL -> R.string.problem_url_invalid_url
+        LocalPackageReason.RANGE_NOT_SUPPORTED -> R.string.problem_url_range_not_supported
         LocalPackageReason.INVALID_ARCHIVE -> R.string.problem_local_invalid_archive
         LocalPackageReason.MISSING_PAYLOAD -> R.string.problem_local_missing_payload
         LocalPackageReason.PAYLOAD_COMPRESSED -> R.string.problem_local_payload_compressed
         LocalPackageReason.MISSING_PROPERTIES -> R.string.problem_local_missing_properties
         LocalPackageReason.MISSING_METADATA -> R.string.problem_local_missing_metadata
+        LocalPackageReason.INCOMPLETE_METADATA -> R.string.problem_local_incomplete_metadata
         LocalPackageReason.NOT_AB_PACKAGE -> R.string.problem_local_not_ab_package
         LocalPackageReason.DEVICE_DIFFERS -> R.string.problem_local_device_differs
         LocalPackageReason.BUILD_DIFFERS -> R.string.problem_local_build_differs

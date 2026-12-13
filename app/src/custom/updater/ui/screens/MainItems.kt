@@ -56,10 +56,19 @@ private fun localInstallRow(pickLocalZip: () -> Unit) = GroupRow.Link(
 )
 
 @Composable
+private fun urlInstallRow(openUrlInstall: () -> Unit) = GroupRow.Link(
+    icon = UpdaterIcon.DOWNLOAD,
+    title = stringResource(R.string.url_install_title),
+    summary = stringResource(R.string.url_install_summary),
+    onClick = openUrlInstall,
+)
+
+@Composable
 private fun StoppedInstallCard(
     stop: InstallStop,
     allowRetry: Boolean,
     onRetryPublished: (OfferedRelease) -> Unit,
+    onRetryRemote: (InstallTarget.RemotePackage) -> Unit,
     onApproveFirmwareHost: (OfferedRelease, StockHost) -> Unit,
     pickLocalZip: () -> Unit,
 ) {
@@ -84,6 +93,11 @@ private fun StoppedInstallCard(
             }.takeIf { allowRetry }
             context.formatLocalProblem(stop.problem) to localAction
         }
+        is InstallTarget.RemotePackage -> {
+            val remoteAction = (stringResource(R.string.action_try_again) to { onRetryRemote(target) })
+                .takeIf { allowRetry }
+            context.formatProblem(stop.problem) to remoteAction
+        }
     }
     ProblemCard(
         title = stringResource(R.string.install_stopped),
@@ -98,12 +112,14 @@ fun AvailableItems(
     model: UpdaterViewModel,
     openSettings: () -> Unit,
     pickLocalZip: () -> Unit,
+    openUrlInstall: () -> Unit,
 ) {
     screen.stop?.let {
         StoppedInstallCard(
             stop = it,
             allowRetry = screen.facts.supportsInAppUpdates,
             onRetryPublished = model::install,
+            onRetryRemote = model::retryRemoteInstall,
             onApproveFirmwareHost = { release, host -> model.requestStockHostConsent(release, listOf(host)) },
             pickLocalZip = pickLocalZip,
         )
@@ -113,6 +129,7 @@ fun AvailableItems(
         listOfNotNull(
             thisPhoneRow(screen.facts),
             localInstallRow(pickLocalZip).takeIf { screen.facts.supportsInAppUpdates },
+            urlInstallRow(openUrlInstall).takeIf { screen.facts.supportsInAppUpdates },
             settingsRow(screen.facts, openSettings),
         ),
     )
@@ -142,11 +159,17 @@ fun ReadyItems(screen: MainScreen.Ready, openSettings: () -> Unit) {
 }
 
 @Composable
-fun RolledBackItems(screen: MainScreen.RolledBack, openSettings: () -> Unit, pickLocalZip: () -> Unit) {
+fun RolledBackItems(
+    screen: MainScreen.RolledBack,
+    openSettings: () -> Unit,
+    pickLocalZip: () -> Unit,
+    openUrlInstall: () -> Unit,
+) {
     screen.attempt.target.notes?.let { NotesCard(stringResource(R.string.notes_title), it) }
     RowGroup(
         listOfNotNull(
             localInstallRow(pickLocalZip).takeIf { screen.facts.supportsInAppUpdates },
+            urlInstallRow(openUrlInstall).takeIf { screen.facts.supportsInAppUpdates },
             settingsRow(screen.facts, openSettings),
         ),
     )
@@ -158,6 +181,7 @@ fun UpToDateItems(
     model: UpdaterViewModel,
     openSettings: () -> Unit,
     pickLocalZip: () -> Unit,
+    openUrlInstall: () -> Unit,
 ) {
     val context = LocalContext.current
     screen.stop?.let {
@@ -165,6 +189,7 @@ fun UpToDateItems(
             stop = it,
             allowRetry = screen.facts.supportsInAppUpdates,
             onRetryPublished = model::install,
+            onRetryRemote = model::retryRemoteInstall,
             onApproveFirmwareHost = { release, host -> model.requestStockHostConsent(release, listOf(host)) },
             pickLocalZip = pickLocalZip,
         )
@@ -188,6 +213,7 @@ fun UpToDateItems(
                 )
             },
             localInstallRow(pickLocalZip).takeIf { screen.facts.supportsInAppUpdates },
+            urlInstallRow(openUrlInstall).takeIf { screen.facts.supportsInAppUpdates },
             settingsRow(screen.facts, openSettings),
         ),
     )

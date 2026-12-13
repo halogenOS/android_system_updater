@@ -6,6 +6,7 @@ package custom.updater.local
 import custom.updater.release.ByteCount
 import custom.updater.release.LocalPackageReason
 import custom.updater.release.SystemBuild
+import custom.updater.release.validatePackageCompatibility
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -531,26 +532,21 @@ internal object OtaZipReader {
             return MetadataResult.Invalid(LocalPackageReason.NOT_AB_PACKAGE)
         }
         val preDevice = props[META_PRE_DEVICE]?.takeIf(String::isNotBlank)
-            ?: return MetadataResult.Invalid(LocalPackageReason.MISSING_METADATA)
+            ?: return MetadataResult.Invalid(LocalPackageReason.INCOMPLETE_METADATA)
         if (preDevice.split('|', ',').none { it.trim() == system.device }) {
             return MetadataResult.Invalid(LocalPackageReason.DEVICE_DIFFERS)
         }
         val preBuild = props[META_PRE_BUILD]?.takeIf(String::isNotBlank)
-        if (preBuild != null && preBuild.split('|').none { it.trim() == system.fingerprint }) {
-            return MetadataResult.Invalid(LocalPackageReason.BUILD_DIFFERS)
-        }
         val postBuild = props[META_POST_BUILD]?.takeIf(String::isNotBlank)
         val rawTimestamp = props[META_POST_TIMESTAMP]
         val builtAt = if (rawTimestamp != null) {
             rawTimestamp.toLongOrNull()?.let(::parseEpochSeconds)
                 ?: return MetadataResult.Invalid(LocalPackageReason.INVALID_ARCHIVE)
-        } else if (system.isUserBuild) {
-            return MetadataResult.Invalid(LocalPackageReason.MISSING_METADATA)
         } else {
             null
         }
-        if (system.isUserBuild && builtAt != null && builtAt.epochSecond < system.builtAt.epochSecond) {
-            return MetadataResult.Invalid(LocalPackageReason.OLDER_THAN_RUNNING)
+        validatePackageCompatibility(preBuild = preBuild, builtAt = builtAt, system = system)?.let {
+            return MetadataResult.Invalid(it)
         }
         val securityPatch = props[META_POST_SECURITY_PATCH]?.let(::parsePatchDate)
         return MetadataResult.Valid(
