@@ -9,7 +9,7 @@ use futures::future::BoxFuture;
 use tokio::sync::mpsc;
 
 use crate::work::SessionWork;
-use crate::{Piece, WriteRefused};
+use crate::{Piece, StockHost, WriteRefused};
 
 /// A place that has pieces of a release, built for one session from the release. `P` is the
 /// description of a failed transfer given by the source, and `D` the description of bytes from
@@ -92,6 +92,8 @@ pub trait RetryReport<P>: Send + Sync {
 pub enum FetchFailure<P, D> {
     /// The host failed, and a later request may fail too.
     Refused(P),
+    /// Contacting the host requires user approval that was not granted.
+    HostConsentRequired(StockHost),
     /// The host does not have bytes for the range requested by the fetch.
     RangeRefused(P),
     /// The bytes from the source are not the piece listed by the release.

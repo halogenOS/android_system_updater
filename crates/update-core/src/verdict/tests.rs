@@ -168,3 +168,106 @@ fn a_manifest_that_is_not_a_release_is_invalid() {
         Reading::NotOffered(NotOffered::Invalid(InvalidRelease::Unreadable(_)))
     ));
 }
+
+#[test]
+fn summary_lists_distinct_lowercased_sorted_stock_firmware_hosts_and_drops_held_pieces() {
+    let test = build_test_release();
+    let stock_file_sha = Sha256Digest::of(b"stock file");
+    let installed_sha = Sha256Digest::of(b"installed stock file");
+    let release = test.build_changed_release(|parts| {
+        if let release::Source::ImageArchive {
+            parts: archive_parts,
+        } = &mut parts.sources[1]
+        {
+            archive_parts.push(release::StockPackage {
+                file_name: "firmware.7z.002".parse().unwrap(),
+                address: "https://EXAMPLE.COM/firmware.7z.002".parse().unwrap(),
+                sha256: Sha256Digest::of(b"firmware part 2"),
+                size: 15,
+            });
+        }
+        parts
+            .sources
+            .push(release::Source::OtaPackage(release::StockPackage {
+                file_name: "ota.zip".parse().unwrap(),
+                address: "https://Alpha.Example/ota.zip".parse().unwrap(),
+                sha256: Sha256Digest::of(b"ota"),
+                size: 3,
+            }));
+        let system = parts.images.get_mut(&"system".parse().unwrap()).unwrap();
+        let release::Image::Built(built) = system else {
+            panic!("system is a built image");
+        };
+        let _replaced = built.unfree_files.insert(
+            "stock.bin".parse().unwrap(),
+            release::Content::Stock {
+                source: release::SourceIndex(2),
+                partition: "vendor".parse().unwrap(),
+                path: "stock.bin".parse().unwrap(),
+                stock_sha256: stock_file_sha,
+                stock_size: 10,
+                stock_span: None,
+                edit: Some(release::Edit {
+                    delta: release::Delta::File {
+                        sha256: Sha256Digest::of(b"delta"),
+                        size: 5,
+                    },
+                    sha256: installed_sha,
+                    size: 20,
+                }),
+                fixups: Vec::new(),
+                change: None,
+                sha256: installed_sha,
+                size: 20,
+            },
+        );
+    });
+    let Reading::Offered {
+        release: offered,
+        summary,
+    } = read_release_text(&build_running_build(), &release.to_json().unwrap())
+    else {
+        panic!("the release is offered");
+    };
+    assert_eq!(
+        summary.stock_firmware_hosts,
+        vec![
+            StockHost::parse("alpha.example").unwrap(),
+            StockHost::parse("example.com").unwrap(),
+        ]
+    );
+
+    let modem = &offered.release().parts().images[&"modem".parse().unwrap()];
+    let modem_piece = Piece {
+        sha256: modem.sha256(),
+        size: modem.size(),
+    };
+    let installed_stock_piece = Piece {
+        sha256: installed_sha,
+        size: 20,
+    };
+
+    let with_modem_held = summary
+        .clone()
+        .with_pieces_held(offered.release(), &|piece| *piece == modem_piece);
+    assert_eq!(
+        with_modem_held.stock_firmware_hosts,
+        vec![StockHost::parse("alpha.example").unwrap()]
+    );
+
+    let with_stock_file_held = summary
+        .clone()
+        .with_pieces_held(offered.release(), &|piece| *piece == installed_stock_piece);
+    assert_eq!(
+        with_stock_file_held.stock_firmware_hosts,
+        vec![StockHost::parse("example.com").unwrap()]
+    );
+
+    let with_all_stock_held = summary.with_pieces_held(offered.release(), &|piece| {
+        *piece == modem_piece || *piece == installed_stock_piece
+    });
+    assert_eq!(
+        with_all_stock_held.stock_firmware_hosts,
+        Vec::<StockHost>::new()
+    );
+}

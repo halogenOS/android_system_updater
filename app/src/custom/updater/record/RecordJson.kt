@@ -9,10 +9,12 @@ import custom.updater.release.InstallTarget
 import custom.updater.release.OfferedRelease
 import custom.updater.release.ReleaseTag
 import custom.updater.release.RunningBuild
+import custom.updater.release.StockHost
 import custom.updater.release.UpdateChannel
 import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -31,6 +33,7 @@ private object RecordKey {
     const val NIGHT_RESTART = "scheduledNightRestart"
     const val NIGHT_RESTART_ORIGIN = "scheduledNightRestartOrigin"
     const val ATTEMPT = "attempt"
+    const val CONSENTED_STOCK_HOSTS = "consentedStockHosts"
 }
 
 private object AttemptKey {
@@ -55,6 +58,7 @@ private object TargetKey {
     const val SECURITY_PATCH = "securityPatch"
     const val FULL_SIZE = "fullSize"
     const val DOWNLOAD_SIZE = "downloadSize"
+    const val STOCK_FIRMWARE_HOSTS = "stockFirmwareHosts"
     const val DISPLAY_NAME = "displayName"
     const val DEVICE = "device"
     const val POST_BUILD = "postBuild"
@@ -121,6 +125,7 @@ internal fun encodeRecord(record: UpdaterRecord): String = JSONObject().apply {
     }
     record.scheduledNightRestart?.let { put(RecordKey.NIGHT_RESTART_ORIGIN, it.stored) }
     record.attempt?.let { put(RecordKey.ATTEMPT, encodeAttempt(it)) }
+    put(RecordKey.CONSENTED_STOCK_HOSTS, JSONArray(record.consentedStockHosts.sorted().map(StockHost::value)))
 }.toString()
 
 private fun encodeAttempt(attempt: InstallAttempt): JSONObject = JSONObject().apply {
@@ -148,6 +153,7 @@ private fun encodeTarget(target: InstallTarget): JSONObject = JSONObject().apply
             release.securityPatch?.let { put(TargetKey.SECURITY_PATCH, it.toString()) }
             put(TargetKey.FULL_SIZE, release.fullSize.bytes)
             put(TargetKey.DOWNLOAD_SIZE, release.downloadSize.bytes)
+            put(TargetKey.STOCK_FIRMWARE_HOSTS, JSONArray(release.stockFirmwareHosts.map(StockHost::value)))
         }
         is InstallTarget.LocalPackage -> {
             put(TargetKey.TARGET_KIND, TargetKind.LOCAL.stored)
@@ -194,6 +200,7 @@ internal fun decodeRecord(text: String): UpdaterRecord {
         scheduledNightInstall = scheduledNightInstall,
         scheduledNightRestart = scheduledNightRestart,
         attempt = json.optJSONObject(RecordKey.ATTEMPT)?.let(::decodeAttempt),
+        consentedStockHosts = StockHost.parseList(json.readStrings(RecordKey.CONSENTED_STOCK_HOSTS)).toSet(),
     )
 }
 
@@ -246,6 +253,7 @@ private fun decodePublishedTarget(json: JSONObject): InstallTarget.Published? {
             securityPatch = json.readString(TargetKey.SECURITY_PATCH)?.let(::parseDate),
             fullSize = ByteCount(fullSize),
             downloadSize = ByteCount(downloadSize),
+            stockFirmwareHosts = StockHost.parseList(json.readStrings(TargetKey.STOCK_FIRMWARE_HOSTS)),
         ),
     )
 }
@@ -273,6 +281,16 @@ private fun parseDate(text: String): LocalDate? =
     }
 
 internal fun JSONObject.readString(key: String): String? = if (has(key) && !isNull(key)) optString(key) else null
+
+private fun JSONObject.readStrings(key: String): List<String> {
+    val array = optJSONArray(key) ?: return emptyList()
+    return buildList(array.length()) {
+        for (index in 0 until array.length()) {
+            val item = array.opt(index)
+            if (item is String) add(item)
+        }
+    }
+}
 
 internal fun JSONObject.readLong(key: String): Long? =
     when (val value = opt(key)) {

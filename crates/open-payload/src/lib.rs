@@ -26,4 +26,4 @@ pub use problem::{
 pub use published_releases::{PublishedReleases, ReleaseSession, StartFailure};
 pub use reports::SessionReporter;
 pub use session_body::SessionBody;
-pub use update_core::join_causes;
+pub use update_core::{StockHost, join_causes};

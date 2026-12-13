@@ -4,10 +4,12 @@
 use std::collections::BTreeSet;
 
 use release::{
-    BuiltImage, Content, FetchedFile, FileFacts, Image, ImageDelivery, PartitionName, Release,
-    WrittenImage, payload_images,
+    BuiltImage, Content, FetchedFile, FileFacts, Image, ImageDelivery, Origin, PartitionName,
+    Release, WrittenImage, payload_images,
 };
 use sha256::Sha256Digest;
+
+use crate::StockHost;
 
 /// A file that the payload is made from, known by its SHA-256 and size. Each source reads from
 /// the release which pieces it has.
@@ -154,6 +156,71 @@ pub fn compute_needed_download_size(release: &Release, holds: &dyn Fn(&Piece) ->
         .iter()
         .map(|piece| piece.size)
         .sum()
+}
+
+/// The distinct, normalized, sorted host names of stock firmware packages referenced by payload
+/// pieces of `release` that `holds` does not provide. An unfree file of a built image whose
+/// installed file `holds` lists does not need its stock firmware package.
+///
+/// # Errors
+///
+/// Returns the first error returned by `holds`.
+pub fn try_needed_stock_firmware_hosts<E>(
+    release: &Release,
+    mut holds: impl FnMut(&Piece) -> Result<bool, E>,
+) -> Result<Vec<StockHost>, E> {
+    let parts = release.parts();
+    let mut sources = BTreeSet::new();
+    for (_partition, image) in payload_images(&parts.images, &parts.package.partitions) {
+        match image {
+            Image::Stock {
+                source,
+                sha256,
+                size,
+                ..
+            } => {
+                let piece = Piece {
+                    sha256: *sha256,
+                    size: *size,
+                };
+                if !holds(&piece)? {
+                    let _already_needed = sources.insert(*source);
+                }
+            }
+            Image::Built(built) => {
+                for content in built.unfree_files.values() {
+                    if holds(&Piece::installed(content))? {
+                        continue;
+                    }
+                    for fetched in content.fetched_files() {
+                        if !holds(&Piece::from(fetched))?
+                            && let Origin::Stock { source, .. } = fetched.origin
+                        {
+                            let _already_needed = sources.insert(source);
+                        }
+                    }
+                }
+            }
+            Image::Shipped { .. } | Image::Fetched { .. } => {}
+        }
+    }
+    Ok(sources
+        .into_iter()
+        .flat_map(|source| release.source(source).stock_packages())
+        .filter_map(|package| StockHost::parse(package.address.host()))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect())
+}
+
+/// The distinct, normalized, sorted host names of stock firmware packages referenced by payload
+/// pieces of `release`.
+#[must_use]
+pub fn compute_stock_firmware_hosts(release: &Release) -> Vec<StockHost> {
+    match try_needed_stock_firmware_hosts::<std::convert::Infallible>(release, |_| Ok(false)) {
+        Ok(hosts) => hosts,
+        Err(never) => match never {},
+    }
 }
 
 #[cfg(test)]

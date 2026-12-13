@@ -4,6 +4,7 @@
 use std::convert::Infallible;
 use std::io::{Read as _, Write as _};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use http::header::ACCEPT;
@@ -177,7 +178,7 @@ async fn a_loop_of_redirects_is_refused() {
         build_plain_client(READ_TIMEOUT)
             .get(HostRequest::file(&address))
             .await,
-        Err(TransferFailure::ClientRefused)
+        Err(RequestFailure::Transfer(TransferFailure::ClientRefused))
     ));
 }
 
@@ -248,7 +249,7 @@ async fn a_response_that_the_client_cannot_read_is_refused() {
         build_plain_client(READ_TIMEOUT)
             .get(HostRequest::file(&address))
             .await,
-        Err(TransferFailure::ClientRefused)
+        Err(RequestFailure::Transfer(TransferFailure::ClientRefused))
     ));
     serving.await.unwrap();
 }
@@ -316,7 +317,7 @@ fn build_tls_address(port: u16) -> Url {
 async fn get_over_tls(
     trusted: &X509,
     served: (&PKey<Private>, &X509),
-) -> Result<Vec<u8>, TransferFailure> {
+) -> Result<Vec<u8>, RequestFailure> {
     let (port, serving) = serve_tls_once(served.0, served.1, |tls| {
         reply_and_close(tls, b"hello");
     });
@@ -348,7 +349,7 @@ async fn a_host_with_a_certificate_of_other_roots_is_refused() {
     let (_, other) = build_self_signed_certificate("localhost");
     assert!(matches!(
         get_over_tls(&other, (&key, &certificate)).await,
-        Err(TransferFailure::ClientRefused)
+        Err(RequestFailure::Transfer(TransferFailure::ClientRefused))
     ));
 }
 
@@ -357,7 +358,7 @@ async fn a_host_with_a_trusted_certificate_for_another_name_is_refused() {
     let (key, certificate) = build_self_signed_certificate("otherhost");
     assert!(matches!(
         get_over_tls(&certificate, (&key, &certificate)).await,
-        Err(TransferFailure::ClientRefused)
+        Err(RequestFailure::Transfer(TransferFailure::ClientRefused))
     ));
 }
 
@@ -369,7 +370,7 @@ async fn a_plain_address_is_refused_by_the_tls_client() {
         build_tls_client(&certificate)
             .get(HostRequest::file(&server.build_address("file")))
             .await,
-        Err(TransferFailure::ClientRefused)
+        Err(RequestFailure::Transfer(TransferFailure::ClientRefused))
     ));
 }
 
@@ -459,6 +460,68 @@ async fn a_host_that_sends_a_corrupted_record_and_closes_the_connection_is_refus
         .get(HostRequest::file(&build_tls_address(port)))
         .await;
 
-    assert!(matches!(response, Err(TransferFailure::ClientRefused)));
+    assert!(matches!(
+        response,
+        Err(RequestFailure::Transfer(TransferFailure::ClientRefused))
+    ));
     serving.join().unwrap();
+}
+
+struct PlainHttpHost(HttpClient<PlainConnector>);
+
+impl Host for PlainHttpHost {
+    fn get<'a>(
+        &'a self,
+        request: HostRequest<'a>,
+    ) -> BoxFuture<'a, Result<HostResponse, RequestFailure>> {
+        self.0.get(request)
+    }
+}
+
+#[tokio::test]
+async fn a_redirect_to_an_unconsented_host_is_refused_before_contacting_it() {
+    let target_hits = Arc::new(AtomicUsize::new(0));
+    let hits = Arc::clone(&target_hits);
+    let other = LoopbackServer::start(move |request| {
+        let _previous = hits.fetch_add(1, Ordering::SeqCst);
+        build_echo_response(request)
+    })
+    .await;
+    let target_port = other.origin.port().unwrap();
+    let target = format!("http://localhost:{target_port}/file");
+    let server = LoopbackServer::start(move |_request| build_redirect_response(&target)).await;
+    let address = server.build_address("moved");
+    let gated = crate::AllowedHosts::new(
+        Arc::new(PlainHttpHost(build_plain_client(READ_TIMEOUT))),
+        StockHost::parse_set(["127.0.0.1"]),
+    );
+
+    let result = gated.get(HostRequest::file(&address)).await;
+
+    assert_eq!(
+        result.err(),
+        Some(RequestFailure::HostNotAllowed(
+            StockHost::parse("localhost").unwrap()
+        ))
+    );
+    assert_eq!(target_hits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_redirect_to_another_allowed_host_succeeds() {
+    let other =
+        LoopbackServer::start(|_request| Response::new(Full::new(Bytes::from_static(b"ok")))).await;
+    let target_port = other.origin.port().unwrap();
+    let target = format!("http://localhost:{target_port}/file");
+    let server = LoopbackServer::start(move |_request| build_redirect_response(&target)).await;
+    let address = server.build_address("moved");
+    let gated = crate::AllowedHosts::new(
+        Arc::new(PlainHttpHost(build_plain_client(READ_TIMEOUT))),
+        StockHost::parse_set(["127.0.0.1", "localhost"]),
+    );
+
+    let response = gated.get(HostRequest::file(&address)).await.unwrap();
+
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(read_body_bytes(response).await, b"ok");
 }

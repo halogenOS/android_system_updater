@@ -83,7 +83,7 @@ class Updater(context: Context, val scope: CoroutineScope) {
         power = context.getSystemService(PowerManager::class.java),
         system = system,
     )
-    val settings = SettingsEditor(records, checker, jobs, automatic)
+    val settings = SettingsEditor(records, checker, jobs, automatic, installer, engine)
     val reconciler = AttemptReconciler(
         scope = scope,
         records = records,

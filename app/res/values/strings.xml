@@ -116,6 +116,8 @@
     <string name="checks_weekly">Weekly</string>
     <string name="downloads_title">Downloads</string>
     <string name="setting_mobile_data">Download on mobile data</string>
+    <string name="approved_firmware_hosts_title">Approved firmware hosts</string>
+    <string name="action_clear_approved_firmware_hosts">Clear approved firmware hosts</string>
     <string name="mobile_data_ask">Ask</string>
     <string name="mobile_data_always">Always</string>
     <string name="mobile_data_never">Never</string>
@@ -127,6 +129,23 @@
     <string name="privacy_policy_title">Privacy policy</string>
     <string name="privacy_policy_summary">How updates use the network and storage</string>
 
+    <plurals name="firmware_host_consent_title">
+        <item quantity="one">Approve firmware host?</item>
+        <item quantity="other">Approve firmware hosts?</item>
+    </plurals>
+    <plurals name="firmware_host_consent_intro">
+        <item quantity="one">This update needs firmware files from this firmware host:</item>
+        <item quantity="other">This update needs firmware files from these firmware hosts:</item>
+    </plurals>
+    <plurals name="firmware_host_consent_notice">
+        <item quantity="one">Your IP address and standard HTTPS request data are sent to this firmware host. Approved firmware hosts are remembered so you won\'t be asked again.</item>
+        <item quantity="other">Your IP address and standard HTTPS request data are sent to these firmware hosts. Approved firmware hosts are remembered so you won\'t be asked again.</item>
+    </plurals>
+    <string name="action_approve">Approve</string>
+    <string name="action_approve_firmware_host">Approve firmware host</string>
+    <string name="firmware_host_clear_title">Clear approved firmware hosts?</string>
+    <string name="firmware_host_clear_text">Active downloads from approved firmware hosts will pause, scheduled night installs will be cancelled, and you will be asked again before contacting any firmware host.</string>
+    <string name="action_clear">Clear</string>
     <string name="mobile_data_title">Download on mobile data?</string>
     <string name="mobile_data_text">This update is <xliff:g id="size" example="1.88 GB">%1$s</xliff:g>. Mobile data charges may apply.</string>
     <string name="action_download">Download</string>
@@ -187,6 +206,7 @@
     <string name="problem_host_other_range"><xliff:g id="host" example="api.github.com">%1$s</xliff:g> returned an unexpected byte range.</string>
     <string name="problem_host_unreadable">Could not read the response from <xliff:g id="host" example="api.github.com">%1$s</xliff:g>.</string>
     <string name="problem_host_unknown">Could not download update data from <xliff:g id="host" example="api.github.com">%1$s</xliff:g>.</string>
+    <string name="problem_firmware_host_consent_required">Download blocked because firmware host <xliff:g id="host" example="dl.google.com">%1$s</xliff:g> has not been approved.</string>
     <string name="problem_stored_piece">Saved update data is corrupted.</string>
     <string name="problem_storage_needed">Need <xliff:g id="size" example="1.2 GB">%1$s</xliff:g> more free space to install this update.</string>
     <string name="problem_release_unusable">This update package cannot be installed.</string>
@@ -231,6 +251,7 @@
         <item quantity="other">Try again in <xliff:g id="minutes" example="42">%d</xliff:g> minutes.</item>
     </plurals>
     <string name="next_step_check_date_and_network">Check your device date and time, then try again or switch networks.</string>
+    <string name="next_step_approve_firmware_host">Approve this firmware host to continue.</string>
     <string name="next_step_free_storage">Free up space and try again.</string>
     <string name="next_step_check_again">Check for updates again to refresh the list.</string>
     <string name="next_step_wait_for_next_build">Wait for the next release.</string>

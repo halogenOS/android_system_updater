@@ -81,6 +81,11 @@ fn convert_read_summary(summary: &update_core::ReleaseSummary, verdict: Verdict)
             fullSize: full_size,
             downloadSize: download_size,
             verdict,
+            stockFirmwareHosts: summary
+                .stock_firmware_hosts
+                .iter()
+                .map(|host| host.as_str().to_owned())
+                .collect(),
         }),
         Err(invalid) => Reading::Invalid(convert_invalid_release(invalid)),
     }
@@ -102,6 +107,9 @@ pub(crate) fn convert_problem(problem: &open_payload::Problem) -> Problem {
             Problem::Unreachable(convert_host_fault(fault))
         }
         open_payload::Problem::Refused(fault) => Problem::Refused(convert_host_fault(fault)),
+        open_payload::Problem::HostConsentRequired(host) => {
+            Problem::HostConsentRequired(host.as_str().to_owned())
+        }
         open_payload::Problem::HostDiffers(fault) => Problem::Differs(convert_host_fault(fault)),
         open_payload::Problem::PieceDiffers { sha256 } => {
             Problem::PieceDiffers(sha256.as_bytes().to_vec())

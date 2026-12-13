@@ -19,15 +19,18 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -36,7 +39,9 @@ import custom.updater.record.CheckSchedule
 import custom.updater.record.InstallSchedule
 import custom.updater.record.MobileDataPolicy
 import custom.updater.record.UpdaterRecord
+import custom.updater.release.StockHost
 import custom.updater.release.UpdateChannel
+import custom.updater.text.formatHostList
 import custom.updater.ui.UpdaterViewModel
 import custom.updater.ui.components.FillingCard
 import custom.updater.ui.components.GroupRow
@@ -125,6 +130,12 @@ fun SettingsPage(
                 enabled = supportsInAppUpdates,
                 hint = stringResource(R.string.in_app_updates_unavailable_settings_hint).takeUnless { supportsInAppUpdates },
             )
+            if (record.consentedStockHosts.isNotEmpty()) {
+                ApprovedFirmwareHostsRow(
+                    hosts = record.consentedStockHosts.sorted(),
+                    onClear = model::requestClearStockHostConsent,
+                )
+            }
         }
         if (onOpenPrivacyPolicy != null) {
             RowGroup(
@@ -136,6 +147,47 @@ fun SettingsPage(
                         onClick = onOpenPrivacyPolicy,
                     ),
                 ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ApprovedFirmwareHostsRow(hosts: List<StockHost>, onClear: () -> Unit) {
+    val colors = LocalUpdaterColors.current
+    val clearDescription = stringResource(R.string.action_clear_approved_firmware_hosts)
+    Row(
+        Modifier.fillMaxWidth().padding(top = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            UpdaterIcon.SHIELD.vector,
+            contentDescription = null,
+            tint = colors.cardIcon,
+            modifier = Modifier.size(20.dp),
+        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                stringResource(R.string.approved_firmware_hosts_title),
+                style = UpdaterType.settingName,
+                color = colors.cardText,
+            )
+            Text(
+                formatHostList(hosts),
+                style = UpdaterType.hint,
+                color = colors.cardMuted,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        TextButton(
+            onClick = onClear,
+            modifier = Modifier.semantics { contentDescription = clearDescription },
+        ) {
+            Text(
+                stringResource(R.string.action_clear),
+                style = UpdaterType.button,
+                color = colors.cardIcon,
             )
         }
     }

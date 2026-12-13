@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 use std::io;
@@ -10,8 +11,9 @@ use std::time::SystemTime;
 
 use release::{Release, ReleaseTag, RepositoryName};
 use release_sources::{
-    AddressError, Difference, GitBlobs, GithubReleases, Host, HostDifference, HostProblem,
-    HttpHost, PageCache, StockArchives, TlsSetupFailure, TrustRoots, TrustRootsFailure,
+    AddressError, AllowedHosts, Difference, GitBlobs, GithubReleases, Host, HostDifference,
+    HostProblem, HttpHost, PageCache, StockArchives, TlsSetupFailure, TrustRoots,
+    TrustRootsFailure,
 };
 use running_slot::{IndexProgress, PartitionOpener, RunningSlot};
 use sha256::Sha256Digest;
@@ -19,9 +21,11 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 use update_core::{
     Channel, CheckOutcome, NotOffered, OfferedRelease, OpenRefusal, PayloadFacts, PieceSource,
-    PieceStore, Reading, RunningBuild, Session, care_map, read_offered_release, run_blocking,
+    PieceStore, Reading, ReleaseFeed, RunningBuild, Session, StockHost, care_map,
+    read_offered_release, run_blocking, try_needed_stock_firmware_hosts,
 };
 
+use crate::care_map_file::apply_care_map_and_clean_pieces;
 use crate::check_stage::WalkStages;
 use crate::join_causes;
 use crate::session_body::SessionBody;
@@ -131,6 +135,23 @@ impl PublishedReleases {
         })
     }
 
+    /// Writes the care map of `tag` for `update_verifier` into `care_map_folder` and deletes any
+    /// stored pieces under `pieces`, reading only the release manifest without indexing the
+    /// running slot or contacting any stock firmware host.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the release manifest cannot be read, the release is not offered, or the care
+    /// map cannot be written.
+    pub async fn report_applied(
+        &self,
+        tag: ReleaseTag,
+        care_map_folder: &Path,
+        pieces: &Path,
+    ) -> Result<(), Problem> {
+        report_applied_from_feed(&self.feed, &self.running, tag, care_map_folder, pieces).await
+    }
+
     async fn index_running_slot(
         &self,
         payload: Sha256Digest,
@@ -155,16 +176,17 @@ impl PublishedReleases {
         release: &Arc<Release>,
         running_slot: Arc<RunningSlot>,
         stock_folder: PathBuf,
+        allowed_stock_hosts: BTreeSet<StockHost>,
     ) -> Result<Vec<Box<dyn PieceSource<HostProblem, Difference>>>, AddressError> {
+        let stock_host: Arc<dyn Host> = Arc::new(AllowedHosts::new(
+            Arc::clone(&self.host),
+            allowed_stock_hosts,
+        ));
         Ok(vec![
             Box::new(running_slot),
             Box::new(self.feed.build_assets(tag, release)),
             Box::new(GitBlobs::new(Arc::clone(&self.host), release)?),
-            Box::new(StockArchives::new(
-                Arc::clone(&self.host),
-                stock_folder,
-                release,
-            )?),
+            Box::new(StockArchives::new(stock_host, stock_folder, release)?),
         ])
     }
 }
@@ -174,23 +196,21 @@ impl SessionOpener for PublishedReleases {
     type Session = ReleaseSession;
 
     async fn read_offered_release(&self, tag: ReleaseTag) -> Result<OfferedRelease, Problem> {
-        read_offered_release(&self.feed, &self.running, tag)
-            .await
-            .map_err(|refusal| {
-                log_refusal(tag, &refusal);
-                Problem::of_open(tag, refusal, SystemTime::now())
-            })
+        read_offered_from_feed(&self.feed, &self.running, tag).await
     }
 
     async fn open(
         &self,
         tag: ReleaseTag,
         offered: OfferedRelease,
+        allowed_stock_hosts: BTreeSet<StockHost>,
         pieces: &Path,
         reporter: SessionReporter,
     ) -> Result<ReleaseSession, Problem> {
-        let root = pieces.to_path_buf();
         let payload = offered.payload().sha256;
+        let release = Arc::clone(offered.release());
+        let running_slot = self.index_running_slot(payload, &release, None).await;
+        let root = pieces.to_path_buf();
         let store_opening = Arc::clone(&self.store_opening);
         let (store, stock_folder) = run_blocking(move || {
             let opening = store_opening.lock().unwrap_or_else(PoisonError::into_inner);
@@ -203,10 +223,41 @@ impl SessionOpener for PublishedReleases {
             log::error!("the store of the pieces fails: {}", join_causes(&failure));
             Problem::LocalFault(LocalFault::StorageFails)
         })?;
-        let release = Arc::clone(offered.release());
-        let running_slot = self.index_running_slot(payload, &release, None).await;
+        let (store, needed_hosts) = {
+            let release = Arc::clone(&release);
+            let running_slot = Arc::clone(&running_slot);
+            run_blocking(move || {
+                let hosts = try_needed_stock_firmware_hosts(&release, |piece| {
+                    if RunningSlot::holds(&running_slot, piece) {
+                        return Ok(true);
+                    }
+                    store.holds(piece)
+                });
+                (store, hosts)
+            })
+            .await
+        };
+        let needed_hosts = needed_hosts.map_err(|error| {
+            log::error!("the store of the pieces fails: {}", join_causes(&error));
+            Problem::LocalFault(LocalFault::StorageFails)
+        })?;
+        if let Some(unconsented) = needed_hosts
+            .into_iter()
+            .find(|host| !allowed_stock_hosts.contains(host))
+        {
+            log::warn!(
+                "refusing to open {tag} because stock firmware host {unconsented} was not approved"
+            );
+            return Err(Problem::HostConsentRequired(unconsented));
+        }
         let sources = self
-            .build_piece_sources(&tag, &release, running_slot, stock_folder)
+            .build_piece_sources(
+                &tag,
+                &release,
+                running_slot,
+                stock_folder,
+                allowed_stock_hosts,
+            )
             .map_err(|failure| {
                 log::warn!(
                     "a file of the release does not have an address: {}",
@@ -221,6 +272,37 @@ impl SessionOpener for PublishedReleases {
             release,
         })
     }
+}
+
+async fn read_offered_from_feed<P>(
+    feed: &impl ReleaseFeed<HostProblem, HostDifference, P>,
+    running: &RunningBuild,
+    tag: ReleaseTag,
+) -> Result<OfferedRelease, Problem> {
+    read_offered_release(feed, running, tag)
+        .await
+        .map_err(|refusal| {
+            log_refusal(tag, &refusal);
+            Problem::of_open(tag, refusal, SystemTime::now())
+        })
+}
+
+async fn report_applied_from_feed<P>(
+    feed: &impl ReleaseFeed<HostProblem, HostDifference, P>,
+    running: &RunningBuild,
+    tag: ReleaseTag,
+    care_map_folder: &Path,
+    pieces: &Path,
+) -> Result<(), Problem> {
+    let offered = read_offered_from_feed(feed, running, tag).await?;
+    let care_map = care_map(offered.release()).map(<[u8]>::to_vec);
+    apply_care_map_and_clean_pieces(
+        care_map_folder.to_path_buf(),
+        pieces.to_path_buf(),
+        care_map,
+    )
+    .await
+    .map_err(Problem::LocalFault)
 }
 
 /// The store of the pieces of `payload` in `root`, with the folder in which the stock sources

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::io;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,9 +11,9 @@ use sha256::Sha256Digest;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep_until};
-use update_core::{DownloadProgress, PayloadFacts, PieceStore, run_blocking};
+use update_core::{DownloadProgress, PayloadFacts, StockHost, run_blocking};
 
-use crate::care_map_file::set_care_map;
+use crate::care_map_file::{apply_care_map_and_clean_pieces, set_care_map};
 use crate::join_causes;
 use crate::progress_throttle::ProgressThrottle;
 use crate::reports::{SessionReporter, SessionReports, open_session_reports, receive_once};
@@ -33,14 +33,16 @@ pub trait SessionOpener: Send + Sync + 'static {
         tag: ReleaseTag,
     ) -> impl Future<Output = Result<Self::Offered, Problem>> + Send;
 
-    /// Opens the session of the payload of `offered`, the release `tag`. The session reports to
-    /// `reporter` and stores the pieces of the payload in `pieces`. The payload work drops the
-    /// returned future when the payload is closed or replaced before the session is open, so work
-    /// that the future leaves running must not change `pieces` after that.
+    /// Opens the session of the payload of `offered`, the release `tag`, allowing stock firmware
+    /// downloads only from hosts in `allowed_stock_hosts`. The session reports to `reporter` and
+    /// stores the pieces of the payload in `pieces`. The payload work drops the returned future
+    /// when the payload is closed or replaced before the session is open, so work that the future
+    /// leaves running must not change `pieces` after that.
     fn open(
         &self,
         tag: ReleaseTag,
         offered: Self::Offered,
+        allowed_stock_hosts: BTreeSet<StockHost>,
         pieces: &Path,
         reporter: SessionReporter,
     ) -> impl Future<Output = Result<Self::Session, Problem>> + Send;
@@ -160,13 +162,14 @@ struct EndRequest {
 }
 
 impl OpenPayload {
-    /// Opens the payload of the release `tag`, reported to `listener`, once the payload of
-    /// `previous` has ended. Its work runs on `runtime` until the payload ends, and then drops
-    /// `dropped_at_end`.
+    /// Opens the payload of the release `tag`, allowing stock firmware downloads only from hosts
+    /// in `allowed_stock_hosts`, reported to `listener`, once the payload of `previous` has ended.
+    /// Its work runs on `runtime` until the payload ends, and then drops `dropped_at_end`.
     pub fn open<O: SessionOpener>(
         runtime: Handle,
         setup: Arc<PayloadSetup<O>>,
         tag: ReleaseTag,
+        allowed_stock_hosts: BTreeSet<StockHost>,
         listener: Arc<dyn PayloadListener>,
         previous: Option<PayloadEnder>,
         dropped_at_end: impl Send + 'static,
@@ -174,7 +177,7 @@ impl OpenPayload {
         let (ends, requests) = mpsc::channel(1);
         let work = PayloadWork { setup, listener };
         let _ends_with_the_payload = runtime.spawn(async move {
-            work.run(tag, previous, requests).await;
+            work.run(tag, allowed_stock_hosts, previous, requests).await;
             drop(dropped_at_end);
         });
         Self {
@@ -217,6 +220,11 @@ impl Drop for OpenPayload {
 }
 
 impl PayloadEnder {
+    /// Closes the payload and waits until its work has ended.
+    pub async fn close(&self) {
+        let _ended_before = self.end(Ending::Closed).await;
+    }
+
     async fn end(&self, ending: Ending) -> Result<(), EndFailure> {
         let (reply, ended) = oneshot::channel();
         self.0
@@ -269,6 +277,7 @@ impl<O: SessionOpener> PayloadWork<O> {
     async fn run(
         self,
         tag: ReleaseTag,
+        allowed_stock_hosts: BTreeSet<StockHost>,
         previous: Option<PayloadEnder>,
         mut ends: mpsc::Receiver<EndRequest>,
     ) {
@@ -282,7 +291,7 @@ impl<O: SessionOpener> PayloadWork<O> {
         let (reporter, mut reports) = open_session_reports();
         let mut throttle = ProgressThrottle::default();
         let opened = tokio::select! {
-            opened = self.open(tag, offered, reporter) => opened,
+            opened = self.open(tag, offered, allowed_stock_hosts, reporter) => opened,
             request = ends.recv() => return self.answer(request, None).await,
         };
         let mut phase = match opened {
@@ -325,11 +334,18 @@ impl<O: SessionOpener> PayloadWork<O> {
         &self,
         tag: ReleaseTag,
         offered: Result<O::Offered, Problem>,
+        allowed_stock_hosts: BTreeSet<StockHost>,
         reporter: SessionReporter,
     ) -> Result<O::Session, Problem> {
         self.setup
             .opener
-            .open(tag, offered?, &self.setup.pieces, reporter)
+            .open(
+                tag,
+                offered?,
+                allowed_stock_hosts,
+                &self.setup.pieces,
+                reporter,
+            )
             .await
     }
 
@@ -421,21 +437,14 @@ impl<O: SessionOpener> PayloadWork<O> {
     async fn apply(&self, served: Served<O::Session>) -> Result<(), EndFailure> {
         let Served { session, payload } = served;
         drop(payload);
-        let folder = self.setup.care_map_folder.clone();
         let care_map = session.care_map().map(<[u8]>::to_vec);
-        let written = run_blocking(move || set_care_map(&folder, care_map.as_deref())).await;
-        let pieces = self.setup.pieces.clone();
-        if let Err(failure) = run_blocking(move || PieceStore::delete_all(&pieces)).await {
-            log::error!(
-                "the pieces of the applied payload cannot be deleted, so they are deleted when \
-                 the next payload is opened: {}",
-                join_causes(&failure)
-            );
-        }
-        written.map_err(|failure: io::Error| {
-            log::error!("the care map cannot be written: {}", join_causes(&failure));
-            EndFailure::LocalFault(LocalFault::StorageFails)
-        })
+        apply_care_map_and_clean_pieces(
+            self.setup.care_map_folder.clone(),
+            self.setup.pieces.clone(),
+            care_map,
+        )
+        .await
+        .map_err(EndFailure::LocalFault)
     }
 }
 

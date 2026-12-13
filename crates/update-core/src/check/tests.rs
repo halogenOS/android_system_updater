@@ -10,9 +10,9 @@ use release::{BuildKind, ReleaseTag};
 use sha256::Sha256Digest;
 
 use super::*;
-use crate::Verdict;
 use crate::fake_build::DEVICE;
 use crate::testing::{BUILT_AT, build_running_build, build_test_release};
+use crate::{StockHost, Verdict};
 
 const OTHER_KEY: &str = "-----BEGIN CERTIFICATE-----\nCQkJ\n-----END CERTIFICATE-----\n";
 
@@ -422,7 +422,7 @@ fn counting_held_pieces_changes_only_the_download_size_of_the_offered_release() 
     let outcome = block_on(check(&feed, Channel::Test, &build_running_build(), &feed)).unwrap();
     let summary_of = |judged: &JudgedRelease| match &judged.reading {
         Reading::Offered { summary, .. }
-        | Reading::NotOffered(NotOffered::Read { summary, .. }) => *summary,
+        | Reading::NotOffered(NotOffered::Read { summary, .. }) => summary.clone(),
         Reading::NotOffered(_) => panic!("the manifest of the release was not read"),
     };
     let newest_before = summary_of(outcome.newest().unwrap());
@@ -433,6 +433,11 @@ fn counting_held_pieces_changes_only_the_download_size_of_the_offered_release() 
     assert_eq!(offered_after.full_size, offered_before.full_size);
     assert_eq!(offered_before.download_size, offered_before.full_size);
     assert_eq!(offered_after.download_size, 0);
+    assert_eq!(
+        offered_before.stock_firmware_hosts,
+        vec![StockHost::parse("example.com").unwrap()]
+    );
+    assert_eq!(offered_after.stock_firmware_hosts, Vec::<StockHost>::new());
 }
 
 #[test]

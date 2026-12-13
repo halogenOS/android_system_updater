@@ -32,6 +32,7 @@ data class ReleaseFacts(
     val fullSize: ByteCount,
     val downloadSize: ByteCount,
     val verdict: Verdict?,
+    val stockFirmwareHosts: List<StockHost>,
 )
 
 sealed interface ReleaseReading {
@@ -59,6 +60,7 @@ data class PublishedRelease(
                     securityPatch = facts.securityPatch,
                     fullSize = facts.fullSize,
                     downloadSize = facts.downloadSize,
+                    stockFirmwareHosts = facts.stockFirmwareHosts,
                 )
             }
 }
@@ -70,6 +72,7 @@ data class OfferedRelease(
     val securityPatch: LocalDate?,
     val fullSize: ByteCount,
     val downloadSize: ByteCount,
+    val stockFirmwareHosts: List<StockHost>,
 ) {
     val downloadsOnlyChanges: Boolean
         get() = downloadSize < fullSize

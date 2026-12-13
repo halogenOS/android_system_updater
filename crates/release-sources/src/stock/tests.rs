@@ -338,3 +338,29 @@ async fn a_round_that_misses_the_ranges_fetched_for_it_again_ends_the_reads_as_s
     ));
     assert_eq!(fetches, [missed]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stock_archives_with_allowed_hosts_refuses_unconsented_host_before_any_request() {
+    let package = package();
+    let file = build_stock_file("ota.zip", &package);
+    let inner = build_firmware_host(&[(file.clone(), package)]);
+    let release = build_release_with(
+        vec![Source::OtaPackage(file)],
+        build_images("vendor", build_image_built_from_stock()),
+    );
+    let folder = TempDir::new().unwrap();
+    let gated = Arc::new(crate::AllowedHosts::new(
+        inner.clone(),
+        update_core::StockHost::parse_set(["other.example"]),
+    ));
+    let archives = StockArchives::new(gated, folder.path().to_owned(), &release).unwrap();
+
+    let fetched = fetch_piece(&archives, &file_content(), 0).await;
+
+    assert!(matches!(
+        fetched,
+        Err(FetchFailure::HostConsentRequired(ref host))
+            if host == &update_core::StockHost::parse("firmware.example").unwrap()
+    ));
+    assert_eq!(inner.requests(), Vec::<String>::new());
+}

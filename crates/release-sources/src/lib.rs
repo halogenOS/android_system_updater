@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod address;
+mod allowed_hosts;
 mod assets;
 mod connector;
 mod difference;
@@ -22,11 +23,12 @@ mod transfer;
 mod trust;
 
 pub use address::{AddressError, RedactedAddress};
+pub use allowed_hosts::AllowedHosts;
 pub use assets::ReleaseAssets;
 pub use difference::{Difference, HostDifference, HostDifferenceKind};
 pub use git_blobs::GitBlobs;
 pub use github::{GithubReleases, ListedPage, PageCache};
-pub use host::{Host, HostRequest, HostResponse};
+pub use host::{Host, HostRequest, HostResponse, RequestFailure};
 pub use http_host::HttpHost;
 pub use stock::{MissingRange, StockArchives, StockProblem};
 pub use transfer::HostProblem;

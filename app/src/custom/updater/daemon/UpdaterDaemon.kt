@@ -21,6 +21,7 @@ import custom.updater.problem.UpdateProblem
 import custom.updater.release.ByteCount
 import custom.updater.release.ChannelReport
 import custom.updater.release.ReleaseTag
+import custom.updater.release.StockHost
 import custom.updater.release.UpdateChannel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -31,8 +32,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -119,28 +118,24 @@ class UpdaterDaemon(private val io: CoroutineDispatcher, private val finder: Ser
         }
     }
 
-    /** IPayload.applied takes the report only for a payload updaterd serves, so the payload opens until it is ready. */
-    suspend fun reportApplied(tag: ReleaseTag): AppliedReport {
-        var opened: OpenedPayload? = null
-        return openPayload(tag).mapNotNull { event ->
-            when (event) {
-                is PayloadEvent.Opened -> {
-                    opened = event.payload
-                    null
-                }
-                is PayloadEvent.Ready -> opened?.reportApplied() ?: AppliedReport.Refused(
-                    UpdateProblem.DaemonUnavailable(DaemonUnreachable.ANSWER_UNKNOWN).also {
-                        Log.e(TAG, "updaterd reported the payload of $tag as ready before it opened")
-                    },
-                )
-                is PayloadEvent.Failed -> AppliedReport.Refused(event.problem)
-                is PayloadEvent.Progress, is PayloadEvent.Retrying -> null
-            }
-        }.first()
+    suspend fun reportApplied(tag: ReleaseTag): AppliedReport =
+        when (val answer = askDaemon { updater -> reportAppliedToDaemon(updater, tag) }) {
+            is DaemonAnswer.Answered -> answer.value
+            is DaemonAnswer.Failed -> AppliedReport.Refused(answer.problem)
+        }
+
+    /** updaterd refuses the report with IllegalStateException when the release manifest cannot be read, IUpdater.aidl. */
+    private fun reportAppliedToDaemon(updater: IUpdater, tag: ReleaseTag): AppliedReport = try {
+        updater.reportApplied(tag.text)
+        AppliedReport.CareMapWritten
+    } catch (unreadable: IllegalStateException) {
+        Log.e(TAG, "updaterd could not report $tag applied", unreadable)
+        AppliedReport.Refused(UpdateProblem.DaemonUnavailable(DaemonUnreachable.CALL_REFUSED))
     }
 
-    fun openPayload(tag: ReleaseTag): Flow<PayloadEvent> = channelFlow {
+    fun openPayload(tag: ReleaseTag, allowedStockHosts: Set<StockHost>): Flow<PayloadEvent> = channelFlow {
         val reports = Channel<PayloadReport>(Channel.UNLIMITED)
+        val allowed = allowedStockHosts.sorted().map(StockHost::value).toTypedArray()
         fun deliver(read: () -> PayloadEvent) {
             val event = readAnswer(read) ?: PayloadEvent.Failed(UpdateProblem.DaemonUnavailable(DaemonUnreachable.ANSWER_UNKNOWN))
             reports.deliver(PayloadReport.Event(event))
@@ -160,7 +155,7 @@ class UpdaterDaemon(private val io: CoroutineDispatcher, private val finder: Ser
         val opened = CompletableDeferred<OpenedPayload>()
         try {
             val opening = askDaemon { updater ->
-                OpenedPayload.watched(updater.openPayload(tag.text, listener), io, death).also(opened::complete)
+                OpenedPayload.watched(updater.openPayload(tag.text, allowed, listener), io, death).also(opened::complete)
             }
             when (opening) {
                 is DaemonAnswer.Answered -> {

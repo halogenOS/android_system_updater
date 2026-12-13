@@ -81,7 +81,12 @@ impl PieceStore {
         self.writing.lock(sha256).await
     }
 
-    pub(crate) fn holds(&self, piece: &Piece) -> io::Result<bool> {
+    /// Whether the store already holds the complete verified bytes of `piece`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the metadata of the stored piece cannot be read.
+    pub fn holds(&self, piece: &Piece) -> io::Result<bool> {
         match fs::metadata(self.build_stored_path(&piece.sha256)) {
             Ok(metadata) => Ok(metadata.is_file() && metadata.len() == piece.size),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),

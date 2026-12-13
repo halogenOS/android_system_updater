@@ -12,7 +12,8 @@ use release::{
 
 use crate::{
     CertificateDer, OfferedRelease, PartitionTimeError, Piece, PublishedRelease, RunningBuild,
-    compute_download_size, compute_needed_download_size,
+    StockHost, compute_download_size, compute_needed_download_size, compute_stock_firmware_hosts,
+    try_needed_stock_firmware_hosts,
 };
 
 /// Why the running build may not update to a release it can read, with the facts used for the
@@ -52,7 +53,7 @@ pub enum Verdict {
 }
 
 /// What a person deciding on an update reads of a release.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReleaseSummary {
     /// The security patch level of the release.
     pub security_patch_level: PatchLevel,
@@ -65,15 +66,28 @@ pub struct ReleaseSummary {
     /// pieces, without the pieces read on the phone. It is `full_size` until the pieces that the
     /// phone holds are counted with [`ReleaseSummary::with_pieces_held`].
     pub download_size: u64,
+    /// The distinct, normalized, sorted host names of stock firmware packages referenced by
+    /// payload pieces of the release. Until [`ReleaseSummary::with_pieces_held`] runs, this
+    /// includes every stock firmware host referenced by the payload; afterwards it includes only
+    /// hosts needed for pieces not held on the phone.
+    pub stock_firmware_hosts: Vec<StockHost>,
 }
 
 impl ReleaseSummary {
-    /// The summary of `release`, with `download_size` counting the pieces for which `holds` is
-    /// true as read on the phone.
+    /// The summary of `release`, with `download_size` and `stock_firmware_hosts` counting the
+    /// pieces for which `holds` is true as read on the phone.
     #[must_use]
     pub fn with_pieces_held(self, release: &Release, holds: &dyn Fn(&Piece) -> bool) -> Self {
+        let stock_firmware_hosts =
+            match try_needed_stock_firmware_hosts::<std::convert::Infallible>(release, |piece| {
+                Ok(holds(piece))
+            }) {
+                Ok(hosts) => hosts,
+                Err(never) => match never {},
+            };
         Self {
             download_size: compute_needed_download_size(release, holds),
+            stock_firmware_hosts,
             ..self
         }
     }
@@ -240,11 +254,13 @@ pub(crate) fn read_release(
         }
     };
     let full_size = compute_download_size(&release);
+    let stock_firmware_hosts = compute_stock_firmware_hosts(&release);
     let summary = ReleaseSummary {
         security_patch_level,
         built_at: release.parts().package.facts.build.timestamp,
         full_size,
         download_size: full_size,
+        stock_firmware_hosts,
     };
     Ok(match judge(running, &release, security_patch_level)? {
         Judgment::MayUpdate(payload) => Reading::Offered {

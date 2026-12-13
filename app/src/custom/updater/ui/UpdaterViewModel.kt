@@ -25,6 +25,7 @@ import custom.updater.release.InstallTarget
 import custom.updater.release.LocalPackageReason
 import custom.updater.release.OfferedRelease
 import custom.updater.release.ReleaseTag
+import custom.updater.release.StockHost
 import custom.updater.release.UpdateChannel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,11 +33,21 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 sealed interface UpdaterDialog {
+    data class StockHostConsent(
+        val release: OfferedRelease,
+        val hosts: List<StockHost>,
+        val mobileDataConsent: Boolean,
+        val scheduleTonight: Boolean,
+    ) : UpdaterDialog
+
+    data object ClearStockHostConsent : UpdaterDialog
+
     data class MobileDataConsent(val release: OfferedRelease) : UpdaterDialog
 
     data object WifiNeeded : UpdaterDialog
@@ -61,6 +72,7 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
     private var inspectionJob: Job? = null
     private var notificationInstallJob: Job? = null
     private var pendingLocalPackage: LocalOtaPackage? = null
+    private var lastMobileDataConsentTag: ReleaseTag? = null
 
     val dialog: StateFlow<UpdaterDialog?> = mutableDialog.asStateFlow()
 
@@ -97,6 +109,20 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
 
     init {
         if (updater.checker.state.value.report == null) check()
+        viewModelScope.launch {
+            updater.installer.lastStop.drop(1).collect { stop ->
+                val problem = stop?.problem as? UpdateProblem.HostConsentRequired ?: return@collect
+                val target = stop.target as? InstallTarget.Published ?: return@collect
+                if (mutableDialog.value == null && problem.host !in updater.records.record.value.consentedStockHosts) {
+                    mutableDialog.value = UpdaterDialog.StockHostConsent(
+                        release = target.release,
+                        hosts = listOf(problem.host),
+                        mobileDataConsent = lastMobileDataConsentTag == target.release.tag,
+                        scheduleTonight = false,
+                    )
+                }
+            }
+        }
     }
 
     fun check() {
@@ -104,11 +130,46 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
     }
 
     fun install(release: OfferedRelease, mobileDataConsent: Boolean = false) {
+        if (mobileDataConsent) {
+            lastMobileDataConsentTag = release.tag
+        }
         mutableDialog.value = when (val request = updater.installer.requestInstall(release, InstallOrigin.PERSON, mobileDataConsent)) {
             InstallRequest.Started -> null
             is InstallRequest.Busy -> UpdaterDialog.InstallBusy(request.reason)
+            is InstallRequest.NeedsStockHostConsent -> UpdaterDialog.StockHostConsent(
+                release = release,
+                hosts = request.hosts,
+                mobileDataConsent = mobileDataConsent,
+                scheduleTonight = false,
+            )
             InstallRequest.NeedsMobileDataConsent -> UpdaterDialog.MobileDataConsent(release)
             InstallRequest.NeedsUnmeteredNetwork -> UpdaterDialog.WifiNeeded
+        }
+    }
+
+    fun requestStockHostConsent(release: OfferedRelease, hosts: List<StockHost>) {
+        val unconsented = hosts.filterNot(updater.records.record.value.consentedStockHosts::contains)
+        if (unconsented.isEmpty()) {
+            install(release)
+            return
+        }
+        mutableDialog.value = UpdaterDialog.StockHostConsent(
+            release = release,
+            hosts = unconsented,
+            mobileDataConsent = lastMobileDataConsentTag == release.tag,
+            scheduleTonight = false,
+        )
+    }
+
+    fun confirmStockHostConsent(dialog: UpdaterDialog.StockHostConsent) {
+        mutableDialog.value = null
+        viewModelScope.launch {
+            updater.settings.grantStockHostConsent(dialog.hosts)
+            if (dialog.scheduleTonight) {
+                updater.automatic.installTonight(dialog.release)
+            } else {
+                install(dialog.release, dialog.mobileDataConsent)
+            }
         }
     }
 
@@ -162,7 +223,12 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
 
     fun resume(target: InstallTarget) {
         when (target) {
-            is InstallTarget.Published -> install(target.release)
+            is InstallTarget.Published -> {
+                val release = updater.checker.state.value.report?.offered
+                    ?.takeIf { it.tag == target.release.tag }
+                    ?: target.release
+                install(release)
+            }
             is InstallTarget.LocalPackage -> {
                 mutableDialog.value = when (val request = updater.installer.resumeLocalInstall(target)) {
                     LocalResumeRequest.Started, LocalResumeRequest.NotSuspended -> null
@@ -181,6 +247,16 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
     )
 
     fun installTonight(release: OfferedRelease) {
+        val unconsented = updater.installer.unconsentedStockHosts(release)
+        if (unconsented.isNotEmpty()) {
+            mutableDialog.value = UpdaterDialog.StockHostConsent(
+                release = release,
+                hosts = unconsented,
+                mobileDataConsent = false,
+                scheduleTonight = true,
+            )
+            return
+        }
         viewModelScope.launch { updater.automatic.installTonight(release) }
     }
 
@@ -225,5 +301,14 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
 
     fun chooseInstallSchedule(schedule: InstallSchedule) {
         viewModelScope.launch { updater.settings.chooseInstallSchedule(schedule) }
+    }
+
+    fun requestClearStockHostConsent() {
+        mutableDialog.value = UpdaterDialog.ClearStockHostConsent
+    }
+
+    fun confirmClearStockHostConsent() {
+        mutableDialog.value = null
+        viewModelScope.launch { updater.settings.clearStockHostConsent() }
     }
 }

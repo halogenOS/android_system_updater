@@ -13,11 +13,13 @@ import custom.updater.problem.UpdateProblem
 import custom.updater.release.ByteCount
 import custom.updater.release.InvalidReason
 import custom.updater.release.LocalPackageReason
+import custom.updater.release.StockHost
 import org.json.JSONObject
 
 private object ProblemKey {
     const val KIND = "kind"
     const val ADDRESS = "address"
+    const val HOST = "host"
     const val ANSWER = "answer"
     const val STATUS = "status"
     const val FAILURE = "failure"
@@ -34,6 +36,7 @@ private object ProblemKey {
 private enum class ProblemKind(val stored: String) {
     HOST_UNREACHABLE("HOST_UNREACHABLE"),
     HOST_REFUSED("HOST_REFUSED"),
+    HOST_CONSENT_REQUIRED("HOST_CONSENT_REQUIRED"),
     HOST_SENT_OTHER_BYTES("HOST_SENT_OTHER_BYTES"),
     STORED_PIECE_DIFFERS("STORED_PIECE_DIFFERS"),
     STORAGE_NEEDED("STORAGE_NEEDED"),
@@ -123,6 +126,7 @@ internal fun encodeProblem(problem: UpdateProblem): JSONObject = JSONObject().ap
     when (problem) {
         is UpdateProblem.HostUnreachable -> kind(ProblemKind.HOST_UNREACHABLE).putReport(problem.report)
         is UpdateProblem.HostRefused -> kind(ProblemKind.HOST_REFUSED).putReport(problem.report)
+        is UpdateProblem.HostConsentRequired -> kind(ProblemKind.HOST_CONSENT_REQUIRED).put(ProblemKey.HOST, problem.host.value)
         is UpdateProblem.HostSentOtherBytes -> kind(ProblemKind.HOST_SENT_OTHER_BYTES).putReport(problem.report)
         is UpdateProblem.StoredPieceDiffers -> kind(ProblemKind.STORED_PIECE_DIFFERS).put(ProblemKey.SHA256, problem.sha256Hex)
         is UpdateProblem.StorageNeeded -> kind(ProblemKind.STORAGE_NEEDED).put(ProblemKey.MISSING, problem.missing.bytes)
@@ -167,6 +171,8 @@ internal fun decodeProblem(json: JSONObject): UpdateProblem? =
     when (json.readStored(ProblemKey.KIND, ProblemKind.entries) { it.stored }) {
         ProblemKind.HOST_UNREACHABLE -> json.readReport()?.let(UpdateProblem::HostUnreachable)
         ProblemKind.HOST_REFUSED -> json.readReport()?.let(UpdateProblem::HostRefused)
+        ProblemKind.HOST_CONSENT_REQUIRED ->
+            json.readString(ProblemKey.HOST)?.let(StockHost::parse)?.let(UpdateProblem::HostConsentRequired)
         ProblemKind.HOST_SENT_OTHER_BYTES -> json.readReport()?.let(UpdateProblem::HostSentOtherBytes)
         ProblemKind.STORED_PIECE_DIFFERS -> json.readString(ProblemKey.SHA256)?.let(UpdateProblem::StoredPieceDiffers)
         ProblemKind.STORAGE_NEEDED ->

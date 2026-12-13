@@ -208,6 +208,9 @@ fn settle<P, D>(
             return FetchEnd::RangeRefused(problem);
         }
         (Ok(()), Err(FetchFailure::Refused(problem))) => PieceFailure::Refused(problem),
+        (Ok(()), Err(FetchFailure::HostConsentRequired(host))) => {
+            PieceFailure::HostConsentRequired(host)
+        }
         (Ok(()), Err(FetchFailure::Differs(difference))) => PieceFailure::Differs(difference),
         (Ok(()), Err(FetchFailure::Unreadable(error))) => PieceFailure::Unreadable(error),
         (Ok(()), Err(FetchFailure::PauseNotDrawn { after, source })) => {
@@ -236,6 +239,7 @@ async fn end_failed_fetch<P, D>(
         }
         PieceFailure::NoSource
         | PieceFailure::Refused(_)
+        | PieceFailure::HostConsentRequired(_)
         | PieceFailure::StorageFull { .. }
         | PieceFailure::Store(_)
         | PieceFailure::Unreadable(_)

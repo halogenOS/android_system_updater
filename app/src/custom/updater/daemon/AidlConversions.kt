@@ -30,6 +30,7 @@ import custom.updater.release.PublishedRelease
 import custom.updater.release.ReleaseFacts
 import custom.updater.release.ReleaseReading
 import custom.updater.release.ReleaseTag
+import custom.updater.release.StockHost
 import custom.updater.release.UpdateChannel
 import custom.updater.release.Verdict
 import java.time.DateTimeException
@@ -100,6 +101,7 @@ private fun Reading.toReading(): ReleaseReading = when (tag) {
             fullSize = ByteCount(read.fullSize),
             downloadSize = ByteCount(read.downloadSize),
             verdict = read.verdict.toVerdict(),
+            stockFirmwareHosts = StockHost.parseList(read.stockFirmwareHosts?.filterNotNull().orEmpty()),
         ),
     )
     Reading.Tag.newerFormat -> ReleaseReading.NewerFormat
@@ -182,6 +184,9 @@ private fun RateLimit.toAnswer(): HostAnswer = when (tag) {
 internal fun Problem.toProblem(): UpdateProblem = when (tag) {
     Problem.Tag.unreachable -> UpdateProblem.HostUnreachable(unreachable.toReport())
     Problem.Tag.refused -> UpdateProblem.HostRefused(refused.toReport())
+    Problem.Tag.hostConsentRequired ->
+        hostConsentRequired?.let(StockHost::parse)?.let(UpdateProblem::HostConsentRequired)
+            ?: answerUnknown("an invalid stock firmware host '$hostConsentRequired'")
     Problem.Tag.differs -> UpdateProblem.HostSentOtherBytes(differs.toReport())
     Problem.Tag.pieceDiffers -> UpdateProblem.StoredPieceDiffers(pieceDiffers.toHex())
     Problem.Tag.storageNeeded -> UpdateProblem.StorageNeeded(ByteCount(storageNeeded))

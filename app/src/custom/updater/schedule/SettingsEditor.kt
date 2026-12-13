@@ -4,10 +4,14 @@
 package custom.updater.schedule
 
 import custom.updater.check.UpdateChecker
+import custom.updater.engine.UpdateEngineController
+import custom.updater.install.Installer
 import custom.updater.record.CheckSchedule
 import custom.updater.record.InstallSchedule
 import custom.updater.record.MobileDataPolicy
 import custom.updater.record.RecordStore
+import custom.updater.release.InstallTarget
+import custom.updater.release.StockHost
 import custom.updater.release.UpdateChannel
 
 class SettingsEditor(
@@ -15,6 +19,8 @@ class SettingsEditor(
     private val checker: UpdateChecker,
     private val jobs: UpdateJobs,
     private val automatic: AutomaticUpdates,
+    private val installer: Installer,
+    private val engine: UpdateEngineController,
 ) {
     suspend fun chooseChannel(channel: UpdateChannel) {
         records.update { it.copy(chosenChannel = channel) }
@@ -43,5 +49,22 @@ class SettingsEditor(
     suspend fun chooseInstallSchedule(schedule: InstallSchedule) {
         records.update { it.copy(installSchedule = schedule) }
         if (schedule != InstallSchedule.AT_NIGHT) automatic.cancelAutomaticInstallTonight()
+    }
+
+    suspend fun grantStockHostConsent(hosts: Collection<StockHost>) {
+        if (hosts.isEmpty()) return
+        records.update { record ->
+            record.copy(consentedStockHosts = (record.consentedStockHosts + hosts).toSortedSet())
+        }
+    }
+
+    suspend fun clearStockHostConsent() {
+        records.update { it.copy(consentedStockHosts = emptySet()) }
+        val activePublished = installer.session.value?.target as? InstallTarget.Published
+        val pastDownload = engine.state.value?.status?.isPastDownload == true
+        if (activePublished != null && activePublished.release.stockFirmwareHosts.isNotEmpty() && !pastDownload) {
+            installer.pause()
+        }
+        automatic.cancelInstallTonight()
     }
 }

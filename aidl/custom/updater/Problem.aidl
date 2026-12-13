@@ -14,6 +14,8 @@ union Problem {
     HostProblem unreachable;
     /** A host failed, and a later request may fail too. */
     HostProblem refused;
+    /** Contacting a third-party stock firmware host requires user approval. The value is the host name. */
+    @utf8InCpp String hostConsentRequired;
     /** A host sent other bytes than the release lists. */
     HostProblem differs;
     /** The stored bytes of a file differ from the file listed by the release. The value is the SHA-256 of the file. */

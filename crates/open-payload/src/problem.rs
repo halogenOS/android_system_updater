@@ -12,7 +12,7 @@ use sha256::Sha256Digest;
 use transfer_retry::TransferFailure;
 use update_core::{
     FeedFailure, NotOffered, OpenRefusal, Piece, PieceFailure, PieceMismatch, PlanFault,
-    ReadFailure, SessionFailure,
+    ReadFailure, SessionFailure, StockHost,
 };
 
 /// Why a check or a payload cannot go on.
@@ -22,6 +22,8 @@ pub enum Problem {
     Unreachable(HostFault),
     /// A host failed, and a later request may fail too.
     Refused(HostFault),
+    /// Contacting a third-party stock firmware host requires user approval.
+    HostConsentRequired(StockHost),
     /// A host sent other bytes than the release lists.
     HostDiffers(HostFault),
     /// The stored bytes of a file differ from the file listed by the release.
@@ -237,6 +239,7 @@ impl Problem {
         match failure {
             PieceFailure::NoSource => Self::ReleaseInvalid(InvalidRelease::FileWithoutSource),
             PieceFailure::Refused(problem) => Self::of_host(Self::Refused, problem, now),
+            PieceFailure::HostConsentRequired(host) => Self::HostConsentRequired(host.clone()),
             PieceFailure::Differs(Difference::Host(difference)) => Self::of_difference(difference),
             PieceFailure::Differs(Difference::Stock(_)) => {
                 Self::ReleaseInvalid(InvalidRelease::StockFirmwareUnreadable)

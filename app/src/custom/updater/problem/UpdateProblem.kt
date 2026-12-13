@@ -7,6 +7,7 @@ import custom.updater.engine.EngineErrorCode
 import custom.updater.release.ByteCount
 import custom.updater.release.InvalidReason
 import custom.updater.release.LocalPackageReason
+import custom.updater.release.StockHost
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URISyntaxException
@@ -169,6 +170,8 @@ sealed interface UpdateProblem {
 
     data class HostRefused(override val report: HostReport) : OfHost
 
+    data class HostConsentRequired(val host: StockHost) : UpdateProblem
+
     data class HostSentOtherBytes(override val report: HostReport) : OfHost
 
     data class StoredPieceDiffers(val sha256Hex: String) : UpdateProblem
@@ -201,6 +204,7 @@ val UpdateProblem.isTemporary: Boolean
     get() = when (this) {
         is UpdateProblem.HostUnreachable -> true
         is UpdateProblem.HostRefused -> report.answer.isTemporary
+        is UpdateProblem.HostConsentRequired -> false
         is UpdateProblem.HostSentOtherBytes -> true
         is UpdateProblem.StoredPieceDiffers -> true
         is UpdateProblem.StorageNeeded -> false
@@ -220,6 +224,7 @@ val UpdateProblem.technicalSummary: String
     get() = when (this) {
         is UpdateProblem.HostUnreachable -> "host unreachable: ${report.technicalSummary}"
         is UpdateProblem.HostRefused -> "host refused: ${report.technicalSummary}"
+        is UpdateProblem.HostConsentRequired -> "firmware host consent required: ${host.value}"
         is UpdateProblem.HostSentOtherBytes -> "host sent other bytes: ${report.technicalSummary}"
         is UpdateProblem.StoredPieceDiffers -> "stored piece differs: $sha256Hex"
         is UpdateProblem.StorageNeeded -> "storage full: ${missing.bytes} bytes missing"

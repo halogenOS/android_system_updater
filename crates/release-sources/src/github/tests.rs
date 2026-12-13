@@ -184,7 +184,7 @@ impl Host for NotModifiedHost {
     fn get<'a>(
         &'a self,
         _request: HostRequest<'a>,
-    ) -> BoxFuture<'a, Result<HostResponse, TransferFailure>> {
+    ) -> BoxFuture<'a, Result<HostResponse, RequestFailure>> {
         async { Ok(build_empty_response(StatusCode::NOT_MODIFIED)) }.boxed()
     }
 }

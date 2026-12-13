@@ -26,6 +26,7 @@ mod poison_tolerant_mutex;
 mod running_build;
 mod session;
 mod source;
+mod stock_host;
 mod store;
 mod stream;
 #[cfg(any(test, feature = "testing"))]
@@ -48,12 +49,16 @@ pub use failure::{PieceFailure, SessionFailure};
 pub use feed::{FeedBound, FeedFailure, PublishedRelease, ReleaseFeed};
 pub use keyed_locks::KeyedLocks;
 pub use offered::OfferedRelease;
-pub use piece::{Piece, compute_download_size, compute_needed_download_size};
+pub use piece::{
+    Piece, compute_download_size, compute_needed_download_size, compute_stock_firmware_hosts,
+    try_needed_stock_firmware_hosts,
+};
 pub use plan::{OperationFault, PlanFault};
 pub use poison_tolerant_mutex::PoisonTolerantMutex;
 pub use running_build::{CertificateDer, PartitionBuildTimes, PartitionTimeError, RunningBuild};
 pub use session::{PayloadFacts, Session, SessionListener, SessionRun};
 pub use source::{FetchFailure, PieceSink, PieceSource, RetryReport};
+pub use stock_host::StockHost;
 pub use store::{PieceMismatch, PieceStore, WriteRefused};
 pub use stream::{RangeOut, StreamStop};
 pub use verdict::{InvalidRelease, NotOffered, Reading, ReleaseSummary, Verdict};

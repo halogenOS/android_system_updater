@@ -10,10 +10,12 @@ import androidx.compose.ui.text.AnnotatedString
 import custom.updater.R
 import custom.updater.install.InstallStop
 import custom.updater.problem.NextStep
+import custom.updater.problem.UpdateProblem
 import custom.updater.problem.isTemporary
 import custom.updater.problem.localNextStep
 import custom.updater.release.InstallTarget
 import custom.updater.release.OfferedRelease
+import custom.updater.release.StockHost
 import custom.updater.text.formatLocalProblem
 import custom.updater.text.formatProblem
 import custom.updater.text.formatSettingsSummary
@@ -58,13 +60,22 @@ private fun StoppedInstallCard(
     stop: InstallStop,
     allowRetry: Boolean,
     onRetryPublished: (OfferedRelease) -> Unit,
+    onApproveFirmwareHost: (OfferedRelease, StockHost) -> Unit,
     pickLocalZip: () -> Unit,
 ) {
     val context = LocalContext.current
     val (message, action) = when (val target = stop.target) {
-        is InstallTarget.Published -> context.formatProblem(stop.problem) to
-            (stringResource(R.string.action_try_again) to { onRetryPublished(target.release) })
-                .takeIf { allowRetry && stop.problem.isTemporary }
+        is InstallTarget.Published -> {
+            val publishedAction = when (val problem = stop.problem) {
+                is UpdateProblem.HostConsentRequired ->
+                    (stringResource(R.string.action_approve_firmware_host) to { onApproveFirmwareHost(target.release, problem.host) })
+                        .takeIf { allowRetry }
+                else ->
+                    (stringResource(R.string.action_try_again) to { onRetryPublished(target.release) })
+                        .takeIf { allowRetry && problem.isTemporary }
+            }
+            context.formatProblem(stop.problem) to publishedAction
+        }
         is InstallTarget.LocalPackage -> {
             val localAction = when (stop.problem.localNextStep) {
                 NextStep.ChooseAnotherFile -> stringResource(R.string.action_choose_another_file) to pickLocalZip
@@ -88,7 +99,15 @@ fun AvailableItems(
     openSettings: () -> Unit,
     pickLocalZip: () -> Unit,
 ) {
-    screen.stop?.let { StoppedInstallCard(it, screen.facts.supportsInAppUpdates, model::install, pickLocalZip) }
+    screen.stop?.let {
+        StoppedInstallCard(
+            stop = it,
+            allowRetry = screen.facts.supportsInAppUpdates,
+            onRetryPublished = model::install,
+            onApproveFirmwareHost = { release, host -> model.requestStockHostConsent(release, listOf(host)) },
+            pickLocalZip = pickLocalZip,
+        )
+    }
     NotesCard(stringResource(R.string.notes_title), screen.release.notes)
     RowGroup(
         listOfNotNull(
@@ -141,7 +160,15 @@ fun UpToDateItems(
     pickLocalZip: () -> Unit,
 ) {
     val context = LocalContext.current
-    screen.stop?.let { StoppedInstallCard(it, screen.facts.supportsInAppUpdates, model::install, pickLocalZip) }
+    screen.stop?.let {
+        StoppedInstallCard(
+            stop = it,
+            allowRetry = screen.facts.supportsInAppUpdates,
+            onRetryPublished = model::install,
+            onApproveFirmwareHost = { release, host -> model.requestStockHostConsent(release, listOf(host)) },
+            pickLocalZip = pickLocalZip,
+        )
+    }
     if (screen.problem != null) {
         ProblemCard(
             title = stringResource(R.string.check_failed),

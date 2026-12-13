@@ -27,6 +27,7 @@ import custom.updater.record.UpdaterRecord
 import custom.updater.release.InstallTarget
 import custom.updater.release.OfferedRelease
 import custom.updater.release.RunningBuild
+import custom.updater.release.StockHost
 import custom.updater.release.SystemBuild
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +56,8 @@ enum class InstallCannotStart {
 
 sealed interface InstallRequest {
     data object Started : InstallRequest
+
+    data class NeedsStockHostConsent(val hosts: List<StockHost>) : InstallRequest
 
     data object NeedsMobileDataConsent : InstallRequest
 
@@ -171,6 +174,11 @@ class Installer(
         scope.launch { reportAppliedUpdatesWithoutSession() }
     }
 
+    fun unconsentedStockHosts(release: OfferedRelease): List<StockHost> {
+        val consented = records.record.value.consentedStockHosts
+        return release.stockFirmwareHosts.filterNot(consented::contains)
+    }
+
     fun requestInstall(
         release: OfferedRelease,
         origin: InstallOrigin,
@@ -179,6 +187,8 @@ class Installer(
         assertMainThread()
         findCannotStart()?.let { return InstallRequest.Busy(it) }
         if (hasPausedLocalInstall) return InstallRequest.Busy(InstallCannotStart.ANOTHER_INSTALL_RUNS)
+        val unconsented = unconsentedStockHosts(release)
+        if (unconsented.isNotEmpty()) return InstallRequest.NeedsStockHostConsent(unconsented)
         val verdict = records.record.value.mobileDataPolicy.judge(
             metered = network.isMetered,
             consentGiven = mobileDataConsent,
@@ -473,7 +483,10 @@ class Installer(
         previousAttempt: InstallAttempt?,
         inbox: Channel<RunEnd>,
     ): Pair<SessionEnd, Boolean> = coroutineScope {
-        val payloadEvents = daemon.openPayload(release.tag).produceIn(this)
+        val payloadEvents = daemon.openPayload(
+            release.tag,
+            records.record.value.consentedStockHosts,
+        ).produceIn(this)
         val speed = DownloadSpeed()
         var payload: OpenedPayload? = null
         var runId: Long? = null

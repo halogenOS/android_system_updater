@@ -19,4 +19,10 @@ parcelable ReleaseFacts {
     long downloadSize;
     /** Whether this phone may update to the release. */
     Verdict verdict;
+    /**
+     * The distinct, lowercased, sorted host names of third-party stock firmware packages that
+     * updaterd needs to download for this release. For the release offered by a check, hosts
+     * needed only for files already held by the running slot are left out.
+     */
+    @utf8InCpp String[] stockFirmwareHosts;
 }

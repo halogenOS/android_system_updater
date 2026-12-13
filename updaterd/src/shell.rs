@@ -6,6 +6,7 @@
 //! the input of the command ends. The input line `applied` reports the payload applied before
 //! the input ends.
 
+use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::panic;
@@ -18,7 +19,7 @@ use binder::StatusCode;
 use custom_updater::aidl::custom::updater::Problem::Problem;
 use open_payload::{CheckReport, CheckStage, OpenPayload, PayloadListener, PayloadLocation};
 use release::ReleaseTag;
-use update_core::{Channel, DownloadProgress};
+use update_core::{Channel, DownloadProgress, StockHost};
 
 use crate::interface::convert_problem;
 use crate::service::UpdaterService;
@@ -27,7 +28,10 @@ const APPLIED_LINE: &str = "applied";
 
 enum Command {
     Check(Channel),
-    Open(ReleaseTag),
+    Open {
+        tag: ReleaseTag,
+        allowed_stock_hosts: BTreeSet<StockHost>,
+    },
 }
 
 pub(crate) fn run(
@@ -43,7 +47,10 @@ pub(crate) fn run(
     };
     let written = match command {
         Command::Check(channel) => check(service, channel, stdout),
-        Command::Open(tag) => open(service, tag, stdin, stdout),
+        Command::Open {
+            tag,
+            allowed_stock_hosts,
+        } => open(service, tag, allowed_stock_hosts, stdin, stdout),
     };
     written.map_err(|_output_gone| StatusCode::DEAD_OBJECT)
 }
@@ -55,7 +62,10 @@ fn read_command(args: &[&CStr]) -> Option<Command> {
         .collect::<Option<_>>()?;
     match words.as_slice() {
         ["check", channel] => channel.parse().ok().map(Command::Check),
-        ["open", tag] => tag.parse().ok().map(Command::Open),
+        ["open", tag, hosts @ ..] => tag.parse().ok().map(|tag| Command::Open {
+            tag,
+            allowed_stock_hosts: StockHost::parse_set(hosts.iter().copied()),
+        }),
         _ => None,
     }
 }
@@ -63,7 +73,7 @@ fn read_command(args: &[&CStr]) -> Option<Command> {
 fn write_usage(out: &mut dyn Write) -> io::Result<()> {
     let channels: Vec<_> = Channel::ALL.iter().map(Channel::to_string).collect();
     writeln!(out, "usage: check {}", channels.join("|"))?;
-    writeln!(out, "       open <release tag>")
+    writeln!(out, "       open <release tag> [allowed stock host]...")
 }
 
 /// Runs the check on its own thread and shows each stage as the check reaches it, then what the
@@ -103,11 +113,12 @@ enum Heard {
 fn open(
     service: &UpdaterService,
     tag: ReleaseTag,
+    allowed_stock_hosts: BTreeSet<StockHost>,
     stdin: &mut dyn Read,
     stdout: &mut dyn Write,
 ) -> io::Result<()> {
     let (heard, hearing) = mpsc::channel();
-    let payload = match service.open(tag, Arc::new(ShellListener(heard))) {
+    let payload = match service.open(tag, allowed_stock_hosts, Arc::new(ShellListener(heard))) {
         Ok(payload) => payload,
         Err(fault) => return writeln!(stdout, "failed: {fault:?}"),
     };

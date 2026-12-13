@@ -82,8 +82,12 @@ class AutomaticUpdates(
                 }
             }
             InstallSchedule.AT_NIGHT -> {
-                installTonight(offered, ScheduleOrigin.AUTOMATIC)
-                val scheduled = records.record.value.scheduledNightInstall?.tag == offered.tag
+                val scheduled = if (installer.unconsentedStockHosts(offered).isEmpty()) {
+                    installTonight(offered, ScheduleOrigin.AUTOMATIC)
+                    records.record.value.scheduledNightInstall?.tag == offered.tag
+                } else {
+                    false
+                }
                 val notice = when {
                     scheduled -> UpdateOfferNotice.INSTALLS_TONIGHT
                     installer.canStartInstall -> UpdateOfferNotice.READY_TO_INSTALL
@@ -183,6 +187,10 @@ class AutomaticUpdates(
         val request = installer.requestInstall(offered, scheduled.origin.nightInstallOrigin)
         val retry = when (request) {
             InstallRequest.Started -> false
+            is InstallRequest.NeedsStockHostConsent -> {
+                offers.onUpdateOffered(offered, UpdateOfferNotice.READY_TO_INSTALL)
+                false
+            }
             InstallRequest.NeedsMobileDataConsent, InstallRequest.NeedsUnmeteredNetwork -> true
             is InstallRequest.Busy -> when (request.reason) {
                 InstallCannotStart.ANOTHER_INSTALL_RUNS ->

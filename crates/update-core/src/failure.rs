@@ -8,7 +8,7 @@ use std::io;
 use image_build::StoredImageBuildError;
 use release::PartitionName;
 
-use crate::{Piece, PieceMismatch, PlanFault};
+use crate::{Piece, PieceMismatch, PlanFault, StockHost};
 
 /// Why a session cannot send the payload. The session reports it once to the listener.
 #[derive(Debug)]
@@ -61,6 +61,8 @@ pub enum PieceFailure<P, D> {
     NoSource,
     /// The host failed, and a later request may fail too.
     Refused(P),
+    /// Contacting the host requires user approval that was not granted.
+    HostConsentRequired(StockHost),
     /// The bytes from the source are not the piece listed by the release.
     Differs(D),
     /// The bytes have another size or SHA-256 than the piece lists.
@@ -128,6 +130,7 @@ impl<P: fmt::Display, D> fmt::Display for PieceFailure<P, D> {
         match self {
             Self::NoSource => f.write_str("the sources of the session do not have the piece"),
             Self::Refused(_) => f.write_str("the host rejected the piece"),
+            Self::HostConsentRequired(host) => write!(f, "host {host} was not approved"),
             Self::Differs(_) => f.write_str("the source has other bytes than the release lists"),
             Self::Mismatch(_) => f.write_str("the written bytes are not the listed piece"),
             Self::StorageFull { needed } => {
@@ -154,7 +157,7 @@ impl<P: Error + 'static, D: Error + 'static> Error for PieceFailure<P, D> {
             Self::Store(source) | Self::Unreadable(source) | Self::PauseNotDrawn { source, .. } => {
                 Some(source)
             }
-            Self::NoSource | Self::StorageFull { .. } => None,
+            Self::NoSource | Self::HostConsentRequired(_) | Self::StorageFull { .. } => None,
         }
     }
 }

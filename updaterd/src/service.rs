@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use binder::{BinderFeatures, ExceptionCode, Interface, LazyServiceGuard, Status, Strong};
@@ -15,7 +16,7 @@ use open_payload::{
 };
 use release::ReleaseTag;
 use tokio::runtime::Handle;
-use update_core::{DownloadProgress, PoisonTolerantMutex};
+use update_core::{DownloadProgress, PoisonTolerantMutex, StockHost};
 
 use crate::interface::{
     convert_channel_releases, convert_download_progress, convert_end_failure_to_status,
@@ -63,6 +64,7 @@ impl UpdaterService {
     pub(crate) fn open(
         &self,
         tag: ReleaseTag,
+        allowed_stock_hosts: BTreeSet<StockHost>,
         listener: Arc<dyn PayloadListener>,
     ) -> Result<OpenPayload, LocalFault> {
         let setup = Arc::clone(self.runtime.block_on(self.setup.read())?);
@@ -71,6 +73,7 @@ impl UpdaterService {
                 self.runtime.clone(),
                 setup,
                 tag,
+                allowed_stock_hosts,
                 listener,
                 opened_last.take(),
                 LazyServiceGuard::new(),
@@ -78,6 +81,24 @@ impl UpdaterService {
             *opened_last = Some(payload.ender());
             payload
         }))
+    }
+
+    pub(crate) fn report_applied(&self, tag: ReleaseTag) -> Result<(), open_payload::Problem> {
+        self.runtime.block_on(async {
+            let previous = self.opened_last.with(Option::take);
+            if let Some(previous) = previous {
+                previous.close().await;
+            }
+            let setup = self
+                .setup
+                .read()
+                .await
+                .map_err(open_payload::Problem::LocalFault)?;
+            setup
+                .opener
+                .report_applied(tag, &setup.care_map_folder, &setup.pieces)
+                .await
+        })
     }
 }
 
@@ -109,12 +130,19 @@ impl IUpdater for UpdaterService {
     fn openPayload(
         &self,
         tag: &str,
+        allowed_stock_hosts: &[String],
         listener: &Strong<dyn IPayloadListener>,
     ) -> binder::Result<Strong<dyn IPayload>> {
         let tag = tag
             .parse()
             .map_err(|_not_a_tag| Status::new_exception(ExceptionCode::ILLEGAL_ARGUMENT, None))?;
-        let payload = match self.open(tag, Arc::new(BinderListener(listener.clone()))) {
+        let allowed_stock_hosts =
+            StockHost::parse_set(allowed_stock_hosts.iter().map(String::as_str));
+        let payload = match self.open(
+            tag,
+            allowed_stock_hosts,
+            Arc::new(BinderListener(listener.clone())),
+        ) {
             Ok(payload) => PayloadBinder::Open(payload),
             Err(fault) => {
                 report(listener.onFailed(&Problem::LocalFault(convert_local_fault(fault))));
@@ -122,6 +150,18 @@ impl IUpdater for UpdaterService {
             }
         };
         Ok(BnPayload::new_binder(payload, BinderFeatures::default()))
+    }
+
+    fn reportApplied(&self, tag: &str) -> binder::Result<()> {
+        let tag = tag
+            .parse()
+            .map_err(|_not_a_tag| Status::new_exception(ExceptionCode::ILLEGAL_ARGUMENT, None))?;
+        self.report_applied(tag).map_err(|problem| match problem {
+            open_payload::Problem::LocalFault(fault) => {
+                Status::new_service_specific_error(i32::from(convert_local_fault(fault).0), None)
+            }
+            _ => Status::new_exception(ExceptionCode::ILLEGAL_STATE, None),
+        })
     }
 }
 

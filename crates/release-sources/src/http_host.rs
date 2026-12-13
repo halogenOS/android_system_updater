@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::io;
 use std::time::Duration;
@@ -19,11 +20,13 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::Connect;
 use hyper_util::rt::TokioExecutor;
 use transfer_retry::TransferFailure;
+use update_core::StockHost;
 use url::Url;
 
 use crate::address::RedactedAddress;
+use crate::allowed_hosts::check_host_allowed;
 use crate::connector::{ConnectFailure, TlsConnector};
-use crate::{Host, HostRequest, HostResponse, TlsSetupFailure, TrustRoots};
+use crate::{Host, HostRequest, HostResponse, RequestFailure, TlsSetupFailure, TrustRoots};
 
 /// How long a transfer waits for the header of a response and for the next bytes of its body.
 /// A product choice: a response without new bytes for this long counts as broken, and the next
@@ -74,7 +77,7 @@ impl Host for HttpHost {
     fn get<'a>(
         &'a self,
         request: HostRequest<'a>,
-    ) -> BoxFuture<'a, Result<HostResponse, TransferFailure>> {
+    ) -> BoxFuture<'a, Result<HostResponse, RequestFailure>> {
         self.0.get(request)
     }
 }
@@ -112,13 +115,20 @@ impl<C: Connect + Clone + Send + Sync + 'static> HttpClient<C> {
         &self,
         address: &Url,
         mut fields: HeaderMap,
-    ) -> Result<Response<Incoming>, TransferFailure> {
+        allowed_hosts: Option<&BTreeSet<StockHost>>,
+    ) -> Result<Response<Incoming>, RequestFailure> {
         let mut address = address.clone();
+        if let Some(allowed) = allowed_hosts {
+            check_host_allowed(&address, allowed)?;
+        }
         for _redirect in 0..=REDIRECT_LIMIT {
             let response = self.send(&address, &fields).await?;
             let Some(target) = read_redirect_target(&address, &response) else {
                 return Ok(response);
             };
+            if let Some(allowed) = allowed_hosts {
+                check_host_allowed(&target, allowed)?;
+            }
             if !is_same_origin(&address, &target) {
                 for credential in &CREDENTIALS {
                     let _credential_not_sent_to_another_origin = fields.remove(credential);
@@ -130,7 +140,7 @@ impl<C: Connect + Clone + Send + Sync + 'static> HttpClient<C> {
             "{} redirects more than {REDIRECT_LIMIT} times",
             RedactedAddress::of(&address)
         );
-        Err(TransferFailure::ClientRefused)
+        Err(RequestFailure::Transfer(TransferFailure::ClientRefused))
     }
 
     async fn send(
@@ -166,12 +176,14 @@ impl<C: Connect + Clone + Send + Sync + 'static> HttpClient<C> {
     pub(crate) fn get<'a>(
         &'a self,
         request: HostRequest<'a>,
-    ) -> BoxFuture<'a, Result<HostResponse, TransferFailure>> {
+    ) -> BoxFuture<'a, Result<HostResponse, RequestFailure>> {
         async move {
             let fields = self
                 .build_header_fields(&request)
-                .ok_or(TransferFailure::ClientRefused)?;
-            let response = self.get_following(request.address, fields).await?;
+                .ok_or(RequestFailure::Transfer(TransferFailure::ClientRefused))?;
+            let response = self
+                .get_following(request.address, fields, request.allowed_hosts)
+                .await?;
             let (parts, body) = response.into_parts();
             Ok(HostResponse {
                 status: parts.status,

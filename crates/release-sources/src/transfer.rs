@@ -19,7 +19,9 @@ use update_core::{FetchFailure, Piece, PieceSink, RetryReport, WriteRefused};
 use url::Url;
 
 use crate::address::RedactedAddress;
-use crate::{Difference, Host, HostDifference, HostDifferenceKind, HostRequest, HostResponse};
+use crate::{
+    Difference, Host, HostDifference, HostDifferenceKind, HostRequest, HostResponse, RequestFailure,
+};
 
 /// Why a host could not give the bytes of a file.
 #[derive(Debug)]
@@ -230,7 +232,7 @@ async fn try_range(
             ..HostRequest::file(address)
         })
         .await
-        .map_err(TryFailure::Transfer)?;
+        .map_err(try_failure_of_request)?;
     let skipped = match response.status {
         StatusCode::PARTIAL_CONTENT => {
             let sent = response
@@ -339,8 +341,17 @@ impl Attempt for DocumentAttempt<'_> {
         Box::pin(async {
             read_document(self.host, self.request.clone(), self.limit)
                 .await
-                .map_err(TryFailure::Transfer)
+                .map_err(try_failure_of_request)
         })
+    }
+}
+
+fn try_failure_of_request(failure: RequestFailure) -> TryFailure {
+    match failure {
+        RequestFailure::Transfer(transfer) => TryFailure::Transfer(transfer),
+        RequestFailure::HostNotAllowed(host) => {
+            TryFailure::Stopped(FetchFailure::HostConsentRequired(host))
+        }
     }
 }
 
@@ -358,9 +369,11 @@ pub(crate) async fn read_document(
     host: &dyn Host,
     request: HostRequest<'_>,
     limit: u64,
-) -> Result<Document, TransferFailure> {
+) -> Result<Document, RequestFailure> {
     let response = host.get(request).await?;
-    read_body(response, limit, TransferFailure::of_response).await
+    read_body(response, limit, TransferFailure::of_response)
+        .await
+        .map_err(RequestFailure::Transfer)
 }
 
 pub(crate) async fn read_body(

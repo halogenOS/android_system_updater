@@ -138,3 +138,20 @@ fn a_piece_unreadable_on_the_phone_is_a_local_copy_that_cannot_be_read() {
         Problem::LocalFault(LocalFault::LocalCopyUnreadable)
     ));
 }
+
+#[test]
+fn a_piece_refused_for_host_consent_reports_host_consent_required() {
+    let host = StockHost::parse("cdn.example.com").unwrap();
+    let failure = SessionFailure::Piece {
+        piece: Piece {
+            sha256: Sha256Digest::of(b"modem"),
+            size: 5,
+        },
+        failure: PieceFailure::HostConsentRequired(host.clone()),
+    };
+
+    assert!(matches!(
+        Problem::of_session(&failure, SystemTime::UNIX_EPOCH),
+        Problem::HostConsentRequired(ref reported) if reported == &host
+    ));
+}

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::collections::BTreeSet;
 use std::future::{self, Future};
 use std::ops::Range;
 use std::path::Path;
@@ -14,7 +15,7 @@ use tempfile::TempDir;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::watch;
 use tokio::time::sleep;
-use update_core::{DownloadProgress, PayloadFacts};
+use update_core::{DownloadProgress, PayloadFacts, StockHost};
 
 use super::{
     EndFailure, Ending, OpenPayload, PayloadListener, PayloadLocation, PayloadSession,
@@ -100,6 +101,7 @@ impl SessionOpener for TestSessions {
         &self,
         tag: ReleaseTag,
         (): (),
+        _allowed_stock_hosts: BTreeSet<StockHost>,
         _pieces: &Path,
         reporter: SessionReporter,
     ) -> impl Future<Output = Result<TestSession, Problem>> + Send {
@@ -236,6 +238,7 @@ impl Harness {
             self.runtime.handle().clone(),
             Arc::clone(&self.setup),
             tag,
+            BTreeSet::new(),
             Arc::new(TestListener(heard)),
             previous.map(OpenPayload::ender),
             (),

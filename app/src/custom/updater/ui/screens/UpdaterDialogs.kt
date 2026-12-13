@@ -3,14 +3,19 @@
 
 package custom.updater.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import custom.updater.R
@@ -32,6 +37,18 @@ import custom.updater.ui.theme.UpdaterType
 @Composable
 fun UpdaterDialogContent(dialog: UpdaterDialog, model: UpdaterViewModel, openSettings: () -> Unit) {
     when (dialog) {
+        is UpdaterDialog.StockHostConsent -> StockHostConsentDialog(
+            dialog = dialog,
+            onApprove = { model.confirmStockHostConsent(dialog) },
+            onDismiss = model::dismissDialog,
+        )
+        UpdaterDialog.ClearStockHostConsent -> UpdaterAlert(
+            title = stringResource(R.string.firmware_host_clear_title),
+            text = stringResource(R.string.firmware_host_clear_text),
+            confirm = stringResource(R.string.action_clear) to model::confirmClearStockHostConsent,
+            dismiss = stringResource(R.string.action_cancel) to model::dismissDialog,
+            onDismiss = model::dismissDialog,
+        )
         is UpdaterDialog.MobileDataConsent -> UpdaterAlert(
             title = stringResource(R.string.mobile_data_title),
             text = stringResource(R.string.mobile_data_text, LocalContext.current.formatBytes(dialog.release.downloadSize)),
@@ -101,6 +118,67 @@ fun UpdaterDialogContent(dialog: UpdaterDialog, model: UpdaterViewModel, openSet
             onDismiss = model::dismissDialog,
         )
     }
+}
+
+@Composable
+private fun StockHostConsentDialog(
+    dialog: UpdaterDialog.StockHostConsent,
+    onApprove: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalUpdaterColors.current
+    val count = dialog.hosts.size
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.cardBackground,
+        titleContentColor = colors.cardText,
+        textContentColor = colors.cardText,
+        title = {
+            Text(
+                pluralStringResource(R.plurals.firmware_host_consent_title, count),
+                style = UpdaterType.cardTitle,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    pluralStringResource(R.plurals.firmware_host_consent_intro, count),
+                    style = UpdaterType.body,
+                    color = colors.cardText,
+                )
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(colors.cardPress, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    dialog.hosts.forEach { host ->
+                        Text(
+                            host.value,
+                            style = UpdaterType.rowStatementEmphasis,
+                            color = colors.cardText,
+                        )
+                    }
+                }
+                Text(
+                    pluralStringResource(R.plurals.firmware_host_consent_notice, count),
+                    style = UpdaterType.hint,
+                    color = colors.cardMuted,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onApprove) {
+                Text(stringResource(R.string.action_approve), style = UpdaterType.button, color = colors.cardIcon)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel), style = UpdaterType.button, color = colors.cardIcon)
+            }
+        },
+    )
 }
 
 @Composable

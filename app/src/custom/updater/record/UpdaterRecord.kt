@@ -7,6 +7,7 @@ import custom.updater.problem.UpdateProblem
 import custom.updater.release.InstallTarget
 import custom.updater.release.ReleaseTag
 import custom.updater.release.RunningBuild
+import custom.updater.release.StockHost
 import custom.updater.release.UpdateChannel
 import java.time.Duration
 import java.time.Instant
@@ -85,6 +86,7 @@ data class UpdaterRecord(
     val scheduledNightInstall: ScheduledNightInstall? = null,
     val scheduledNightRestart: ScheduleOrigin? = null,
     val attempt: InstallAttempt? = null,
+    val consentedStockHosts: Set<StockHost> = emptySet(),
 ) {
     val channel: UpdateChannel
         get() = chosenChannel ?: UpdateChannel.RELEASE

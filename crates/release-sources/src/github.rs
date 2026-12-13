@@ -20,7 +20,10 @@ use url::Url;
 
 use crate::address::{AddressError, FolderAddress};
 use crate::transfer::{Document, read_body, read_document};
-use crate::{Host, HostDifference, HostDifferenceKind, HostProblem, HostRequest, ReleaseAssets};
+use crate::{
+    Host, HostDifference, HostDifferenceKind, HostProblem, HostRequest, ReleaseAssets,
+    RequestFailure,
+};
 
 #[path = "github/page_cache.rs"]
 mod page_cache;
@@ -236,7 +239,7 @@ fn build_api_fields() -> HeaderMap {
 async fn read_changed_page(
     host: &dyn Host,
     request: HostRequest<'_>,
-) -> Result<Option<Document>, TransferFailure> {
+) -> Result<Option<Document>, RequestFailure> {
     let response = host.get(request).await?;
     if response.status == StatusCode::NOT_MODIFIED {
         return Ok(None);
@@ -248,14 +251,19 @@ async fn read_changed_page(
     )
     .await
     .map(Some)
+    .map_err(RequestFailure::Transfer)
 }
 
 fn convert_to_feed_failure(
     address: &Url,
-    failure: TransferFailure,
+    failure: RequestFailure,
 ) -> FeedFailure<HostProblem, HostDifference> {
-    let temporary = failure.is_temporary();
-    let problem = HostProblem::new(address, failure);
+    let transfer = match failure {
+        RequestFailure::Transfer(transfer) => transfer,
+        RequestFailure::HostNotAllowed(_) => TransferFailure::ClientRefused,
+    };
+    let temporary = transfer.is_temporary();
+    let problem = HostProblem::new(address, transfer);
     if temporary {
         FeedFailure::Temporary(problem)
     } else {
@@ -270,7 +278,7 @@ struct TextDocument {
 
 fn read_text(
     address: &Url,
-    read: Result<Document, TransferFailure>,
+    read: Result<Document, RequestFailure>,
     limit: u64,
 ) -> Result<TextDocument, FeedFailure<HostProblem, HostDifference>> {
     match read.map_err(|failure| convert_to_feed_failure(address, failure))? {

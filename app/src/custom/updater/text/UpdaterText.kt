@@ -4,6 +4,7 @@
 package custom.updater.text
 
 import android.content.Context
+import android.icu.text.ListFormatter
 import android.text.format.DateFormat
 import android.text.format.DateUtils
 import android.text.format.Formatter
@@ -25,6 +26,7 @@ import custom.updater.release.BuildKind
 import custom.updater.release.ByteCount
 import custom.updater.release.InvalidReason
 import custom.updater.release.LocalPackageReason
+import custom.updater.release.StockHost
 import custom.updater.release.UpdateChannel
 import java.time.Duration
 import java.time.Instant
@@ -36,6 +38,11 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
 fun Context.formatBytes(count: ByteCount): String = Formatter.formatFileSize(this, count.bytes)
+
+fun formatHostList(hosts: List<StockHost>): String {
+    require(hosts.isNotEmpty()) { "host list must not be empty" }
+    return ListFormatter.getInstance().format(hosts.map(StockHost::value))
+}
 
 fun Context.formatAmount(done: ByteCount, total: ByteCount): String =
     getString(R.string.amount_of, formatBytes(done), formatBytes(total))
@@ -115,6 +122,7 @@ fun Context.formatLocalProblem(problem: UpdateProblem): String =
 
 private fun Context.formatProblemCause(problem: UpdateProblem): String = when (problem) {
     is UpdateProblem.OfHost -> formatHostTrouble(problem.trouble, problem.report.host)
+    is UpdateProblem.HostConsentRequired -> getString(R.string.problem_firmware_host_consent_required, problem.host.value)
     is UpdateProblem.StoredPieceDiffers -> getString(R.string.problem_stored_piece)
     is UpdateProblem.StorageNeeded -> getString(R.string.problem_storage_needed, formatBytes(problem.missing))
     is UpdateProblem.ReleaseUnusable -> getString(problem.reason.causeRes)
@@ -208,6 +216,7 @@ private fun Context.formatNextStep(step: NextStep): String = when (step) {
     is NextStep.TryAgainAfter ->
         resources.getQuantityString(R.plurals.next_step_try_again_after_minutes, step.minutes, step.minutes)
     NextStep.CheckDateAndNetwork -> getString(R.string.next_step_check_date_and_network)
+    NextStep.ApproveFirmwareHost -> getString(R.string.next_step_approve_firmware_host)
     NextStep.FreeStorage -> getString(R.string.next_step_free_storage)
     NextStep.CheckAgain -> getString(R.string.next_step_check_again)
     NextStep.WaitForNextBuild -> getString(R.string.next_step_wait_for_next_build)

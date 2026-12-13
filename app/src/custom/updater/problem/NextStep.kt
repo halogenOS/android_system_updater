@@ -33,6 +33,8 @@ sealed interface NextStep {
 
     data object CheckDateAndNetwork : NextStep
 
+    data object ApproveFirmwareHost : NextStep
+
     data object FreeStorage : NextStep
 
     data object CheckAgain : NextStep
@@ -54,6 +56,7 @@ sealed interface NextStep {
 val UpdateProblem.nextStep: NextStep
     get() = when (this) {
         is UpdateProblem.OfHost -> nextStepOf(trouble, report.answer, isTemporary)
+        is UpdateProblem.HostConsentRequired -> NextStep.ApproveFirmwareHost
         is UpdateProblem.StoredPieceDiffers -> NextStep.TryAgain
         is UpdateProblem.StorageNeeded -> NextStep.FreeStorage
         is UpdateProblem.ReleaseUnusable -> reason.nextStep

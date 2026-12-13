@@ -29,7 +29,7 @@ use update_core::test_pieces::build_piece;
 use update_core::{FetchFailure, PieceSink, PieceSource, RetryReport, fake_build};
 use url::Url;
 
-use crate::{Difference, Host, HostProblem, HostRequest, HostResponse};
+use crate::{Difference, Host, HostProblem, HostRequest, HostResponse, RequestFailure};
 
 const CHUNK: usize = 1000;
 
@@ -154,7 +154,7 @@ impl Host for MemoryHost {
     fn get<'a>(
         &'a self,
         request: HostRequest<'a>,
-    ) -> BoxFuture<'a, Result<HostResponse, TransferFailure>> {
+    ) -> BoxFuture<'a, Result<HostResponse, RequestFailure>> {
         let response = self.answer(&request);
         async move { Ok(response) }.boxed()
     }
