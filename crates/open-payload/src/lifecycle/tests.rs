@@ -214,7 +214,7 @@ impl Harness {
                 may_end,
                 opens_complete,
             },
-            server: runtime.block_on(PayloadServer::start()).unwrap(),
+            server: Arc::new(runtime.block_on(PayloadServer::start()).unwrap()),
             pieces: folder.path().join("pieces"),
             care_map_folder,
         };

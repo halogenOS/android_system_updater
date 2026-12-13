@@ -60,6 +60,18 @@ impl<E> ResponseOut<E> {
             .map_err(|_client_gone| ClientLeft)
     }
 
+    /// Sends `bytes` asynchronously to the client once it has read the bytes before them.
+    ///
+    /// # Errors
+    ///
+    /// Fails once the client stopped reading the response.
+    pub async fn send_async(&mut self, bytes: Bytes) -> Result<(), ClientLeft> {
+        self.frames
+            .send(Ok(Frame::data(bytes)))
+            .await
+            .map_err(|_client_gone| ClientLeft)
+    }
+
     /// Waits until the client stops reading the response.
     pub async fn wait_until_left(&self) -> ClientLeft {
         self.frames.closed().await;

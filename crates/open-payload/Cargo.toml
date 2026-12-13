@@ -8,6 +8,10 @@ license.workspace = true
 
 [dependencies]
 byte-file.workspace = true
+byte-io.workspace = true
+byte-range.workspace = true
+bytes.workspace = true
+futures.workspace = true
 http.workspace = true
 log.workspace = true
 payload-server.workspace = true
@@ -18,11 +22,16 @@ sha256.workspace = true
 tokio.workspace = true
 transfer-retry.workspace = true
 update-core.workspace = true
+url.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
-url.workspace = true
+zip.workspace = true
 
 [lints]
 workspace = true

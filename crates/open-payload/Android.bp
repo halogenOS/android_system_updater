@@ -23,6 +23,10 @@ rust_library {
     edition: "2024",
     rustlibs: [
         "libbyte_file",
+        "libbyte_io",
+        "libbyte_range",
+        "libbytes",
+        "libfutures",
         "libhttp",
         "liblog_rust",
         "libpayload_server",
@@ -33,6 +37,7 @@ rust_library {
         "libtokio",
         "libtransfer_retry",
         "libupdate_core",
+        "liburl",
     ],
     apex_available: [
         "//apex_available:platform",

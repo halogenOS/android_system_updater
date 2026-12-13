@@ -18,7 +18,7 @@ const STALL_INPUT: u64 = LOWEST_INPUT_RATE * STALL.as_secs();
 /// The retries of `update_engine` when `DOWNLOAD_RETRY` does not set them
 /// (`libcurl_http_fetcher.h:289`, `common/constants.h:300`). The line numbers refer to the files
 /// at the tag `android-17.0.0_r1`, checked 2026-11-29.
-const UPDATE_ENGINE_RETRIES: i32 = 20;
+pub const DEFAULT_DOWNLOAD_RETRIES: i32 = 20;
 
 /// The `DOWNLOAD_RETRY` for a payload whose images make `update_engine` wait for inputs of
 /// `waited_inputs` bytes each. `update_engine` counts retries across the whole transfer
@@ -37,7 +37,7 @@ pub(crate) fn compute_download_retries(
         .try_fold(0_u64, u64::checked_add)?;
     i32::try_from(stalls)
         .ok()?
-        .checked_add(UPDATE_ENGINE_RETRIES)
+        .checked_add(DEFAULT_DOWNLOAD_RETRIES)
 }
 
 #[cfg(test)]
@@ -45,7 +45,7 @@ mod tests {
     use super::*;
 
     fn with_stalls(stalls: i32) -> Option<i32> {
-        UPDATE_ENGINE_RETRIES.checked_add(stalls)
+        DEFAULT_DOWNLOAD_RETRIES.checked_add(stalls)
     }
 
     #[test]
@@ -75,7 +75,7 @@ mod tests {
 
     #[test]
     fn a_count_beyond_any_int_is_none() {
-        let most_stalls = i32::MAX - UPDATE_ENGINE_RETRIES;
+        let most_stalls = i32::MAX - DEFAULT_DOWNLOAD_RETRIES;
         let longest_wait = u64::try_from(most_stalls).unwrap() * STALL_INPUT;
         assert_eq!(compute_download_retries([longest_wait]), Some(i32::MAX));
         assert_eq!(compute_download_retries([longest_wait + 1]), None);

@@ -77,7 +77,7 @@ async fn start(data: &Path) -> Result<PayloadSetup<PublishedReleases>, LocalFaul
     })?;
     Ok(PayloadSetup {
         opener,
-        server,
+        server: Arc::new(server),
         pieces: data.join("pieces"),
         care_map_folder: PathBuf::from(CARE_MAP_FOLDER),
     })

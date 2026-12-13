@@ -45,6 +45,7 @@ pub use check::{
 };
 pub use check_progress::CheckProgress;
 pub use download::DownloadProgress;
+pub use download_retries::DEFAULT_DOWNLOAD_RETRIES;
 pub use failure::{PieceFailure, SessionFailure};
 pub use feed::{FeedBound, FeedFailure, PublishedRelease, ReleaseFeed};
 pub use keyed_locks::KeyedLocks;

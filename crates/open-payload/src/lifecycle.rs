@@ -70,7 +70,7 @@ pub struct PayloadSetup<O: SessionOpener> {
     pub opener: O,
     /// The one server of the payloads of the process. It returns 410 Gone to the token of a
     /// closed payload, so that `update_engine` ends its transfer at once.
-    pub server: PayloadServer<<O::Session as PayloadSession>::Body>,
+    pub server: Arc<PayloadServer<<O::Session as PayloadSession>::Body>>,
     /// The folder of the stores of the pieces of payloads.
     pub pieces: PathBuf,
     /// The folder in which `update_verifier` reads the care map of the new slot.
@@ -102,6 +102,9 @@ pub struct PayloadLocation {
     pub size: i64,
     /// The SHA-256 of the payload, `FILE_HASH` of `update_engine` in Base64.
     pub sha256: Sha256Digest,
+    /// The SHA-256 of the payload metadata (`METADATA_HASH` of `update_engine` in Base64), present
+    /// when streaming a remote OTA ZIP payload.
+    pub metadata_hash: Option<Sha256Digest>,
     /// The size of the header and the manifest of the payload, `METADATA_SIZE` of
     /// `update_engine`.
     pub metadata_size: i64,
@@ -121,6 +124,7 @@ impl PayloadLocation {
             url,
             size: convert_to_signed_count(facts.size).map_err(Problem::ReleaseInvalid)?,
             sha256: facts.sha256,
+            metadata_hash: None,
             metadata_size: convert_to_signed_count(facts.metadata_size)
                 .map_err(Problem::ReleaseInvalid)?,
             token,
@@ -142,7 +146,7 @@ pub struct OpenPayload {
 pub struct PayloadEnder(mpsc::Sender<EndRequest>);
 
 #[derive(Clone, Copy)]
-enum Ending {
+pub(crate) enum Ending {
     Closed,
     Applied,
 }
@@ -156,9 +160,24 @@ pub enum EndFailure {
     LocalFault(LocalFault),
 }
 
-struct EndRequest {
-    ending: Ending,
-    reply: oneshot::Sender<Result<(), EndFailure>>,
+pub(crate) struct EndRequest {
+    pub(crate) ending: Ending,
+    pub(crate) reply: oneshot::Sender<Result<(), EndFailure>>,
+}
+
+pub(crate) fn open_payload_with_task<F>(
+    runtime: Handle,
+    run: impl FnOnce(mpsc::Receiver<EndRequest>) -> F,
+) -> OpenPayload
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let (ends, requests) = mpsc::channel(1);
+    let _ends_with_the_payload = runtime.spawn(run(requests));
+    OpenPayload {
+        ender: PayloadEnder(ends),
+        runtime,
+    }
 }
 
 impl OpenPayload {
@@ -174,16 +193,11 @@ impl OpenPayload {
         previous: Option<PayloadEnder>,
         dropped_at_end: impl Send + 'static,
     ) -> Self {
-        let (ends, requests) = mpsc::channel(1);
         let work = PayloadWork { setup, listener };
-        let _ends_with_the_payload = runtime.spawn(async move {
+        open_payload_with_task(runtime, move |requests| async move {
             work.run(tag, allowed_stock_hosts, previous, requests).await;
             drop(dropped_at_end);
-        });
-        Self {
-            ender: PayloadEnder(ends),
-            runtime,
-        }
+        })
     }
 
     /// The handle that ends this payload.

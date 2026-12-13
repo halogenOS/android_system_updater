@@ -28,6 +28,7 @@ use update_core::{
 use crate::care_map_file::apply_care_map_and_clean_pieces;
 use crate::check_stage::WalkStages;
 use crate::join_causes;
+use crate::served_body::ServedBody;
 use crate::session_body::SessionBody;
 use crate::{
     CheckReport, InvalidRelease, LocalFault, PayloadSession, Problem, SessionOpener,
@@ -37,6 +38,18 @@ use crate::{
 /// The name sent by updaterd to hosts as its `User-Agent`. It does not contain a device or
 /// build, so that hosts cannot tell phones apart by it.
 const USER_AGENT: &str = "updaterd";
+
+/// Builds the platform TLS [`HttpHost`] using Android's trusted CA certificates. It blocks.
+///
+/// # Errors
+///
+/// Fails when the platform CA store cannot be read or the TLS client cannot be built.
+pub fn connect_platform_host() -> Result<Arc<HttpHost>, StartFailure> {
+    let roots = TrustRoots::of_platform().map_err(StartFailure::TrustRoots)?;
+    Ok(Arc::new(
+        HttpHost::new(USER_AGENT, roots).map_err(StartFailure::Tls)?,
+    ))
+}
 
 /// The releases published for the running build in a GitHub repository, with the hosts that have
 /// the files of these releases and the running slot, which holds the unchanged pieces.
@@ -81,9 +94,23 @@ impl PublishedReleases {
         pages: PathBuf,
         running_slot: Arc<dyn PartitionOpener>,
     ) -> Result<Self, StartFailure> {
-        let roots = TrustRoots::of_platform().map_err(StartFailure::TrustRoots)?;
-        let host: Arc<dyn Host> =
-            Arc::new(HttpHost::new(USER_AGENT, roots).map_err(StartFailure::Tls)?);
+        let host = connect_platform_host()?;
+        Self::connect_with_host(host, repository, running, pages, running_slot)
+    }
+
+    /// Like [`connect`](Self::connect), reusing an already-initialized [`HttpHost`].
+    ///
+    /// # Errors
+    ///
+    /// Fails when the name of the repository does not make an address.
+    pub fn connect_with_host(
+        host: Arc<HttpHost>,
+        repository: &RepositoryName,
+        running: RunningBuild,
+        pages: PathBuf,
+        running_slot: Arc<dyn PartitionOpener>,
+    ) -> Result<Self, StartFailure> {
+        let host: Arc<dyn Host> = host;
         let feed = GithubReleases::new(Arc::clone(&host), repository, Some(PageCache::new(pages)))
             .map_err(StartFailure::Address)?;
         Ok(Self {
@@ -339,10 +366,13 @@ pub struct ReleaseSession {
 }
 
 impl PayloadSession for ReleaseSession {
-    type Body = SessionBody;
+    type Body = ServedBody;
 
-    fn build_body(&self, facts: &PayloadFacts) -> Arc<SessionBody> {
-        Arc::new(SessionBody::new(Arc::downgrade(&self.session), facts.size))
+    fn build_body(&self, facts: &PayloadFacts) -> Arc<ServedBody> {
+        Arc::new(ServedBody::release(SessionBody::new(
+            Arc::downgrade(&self.session),
+            facts.size,
+        )))
     }
 
     fn care_map(&self) -> Option<&[u8]> {

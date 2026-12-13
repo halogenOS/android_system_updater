@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 use http::StatusCode;
 use release::ReleaseTag;
 use release_sources::{
-    Difference, HostDifference, HostDifferenceKind, HostProblem, RedactedAddress,
+    Difference, HostDifference, HostDifferenceKind, HostProblem, RedactedAddress, RemoteOtaInvalid,
 };
 use sha256::Sha256Digest;
 use transfer_retry::TransferFailure;
@@ -260,6 +260,39 @@ impl Problem {
 
     pub(crate) fn of_retried(problem: &HostProblem, now: SystemTime) -> Self {
         Self::of_host(Self::Unreachable, problem, now)
+    }
+
+    pub(crate) fn of_refused(problem: &HostProblem, now: SystemTime) -> Self {
+        Self::of_host(Self::Refused, problem, now)
+    }
+
+    /// Converts a host transfer `problem` into [`Problem::Unreachable`] when temporary or
+    /// [`Problem::Refused`] otherwise.
+    #[must_use]
+    pub fn of_host_transfer(problem: &HostProblem, now: SystemTime) -> Self {
+        if problem.failure.is_temporary() {
+            Self::of_host(Self::Unreachable, problem, now)
+        } else {
+            Self::of_host(Self::Refused, problem, now)
+        }
+    }
+
+    pub(crate) fn of_remote_invalid(invalid: RemoteOtaInvalid) -> Self {
+        match invalid {
+            RemoteOtaInvalid::DeviceDiffers => Self::ReleaseInvalid(InvalidRelease::DeviceDiffers),
+            RemoteOtaInvalid::PackageChanged => {
+                Self::ReleaseInvalid(InvalidRelease::MetadataDiffers)
+            }
+            RemoteOtaInvalid::InvalidUrl
+            | RemoteOtaInvalid::RangeNotSupported
+            | RemoteOtaInvalid::InvalidArchive
+            | RemoteOtaInvalid::MissingPayload
+            | RemoteOtaInvalid::PayloadCompressed
+            | RemoteOtaInvalid::MissingProperties
+            | RemoteOtaInvalid::MissingMetadata
+            | RemoteOtaInvalid::IncompleteMetadata
+            | RemoteOtaInvalid::NotAbPackage => Self::ReleaseInvalid(InvalidRelease::Unreadable),
+        }
     }
 
     fn of_host(wrap: fn(HostFault) -> Self, problem: &HostProblem, now: SystemTime) -> Self {

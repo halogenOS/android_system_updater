@@ -20,6 +20,17 @@ impl SessionBody {
     pub(crate) fn new(session: Weak<Session<HostProblem, Difference>>, size: u64) -> Self {
         Self { session, size }
     }
+
+    pub(crate) fn write_range_to<E>(
+        &self,
+        range: Range<u64>,
+        out: &mut ResponseOut<E>,
+    ) -> Result<(), StreamStop<ClientLeft>> {
+        self.session
+            .upgrade()
+            .ok_or(StreamStop::SessionClosed)?
+            .write_range(range, &mut ResponseRange(out))
+    }
 }
 
 impl PayloadBody for SessionBody {
@@ -34,16 +45,13 @@ impl PayloadBody for SessionBody {
         range: Range<u64>,
         out: &mut ResponseOut<Self::Stop>,
     ) -> Result<(), Self::Stop> {
-        self.session
-            .upgrade()
-            .ok_or(StreamStop::SessionClosed)?
-            .write_range(range, &mut ResponseRange(out))
+        self.write_range_to(range, out)
     }
 }
 
-struct ResponseRange<'a>(&'a mut ResponseOut<StreamStop<ClientLeft>>);
+struct ResponseRange<'a, E>(&'a mut ResponseOut<E>);
 
-impl RangeOut for ResponseRange<'_> {
+impl<E> RangeOut for ResponseRange<'_, E> {
     type Failure = ClientLeft;
 
     fn send(&mut self, bytes: Vec<u8>) -> Result<(), ClientLeft> {
