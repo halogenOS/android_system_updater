@@ -4,6 +4,7 @@
 use std::error::Error;
 use std::fmt;
 use std::io;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -17,6 +18,7 @@ use hyper_util::rt::TokioIo;
 use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
 use openssl::x509::X509;
 use openssl::x509::store::X509StoreBuilder;
+use openssl::x509::verify::X509CheckFlags;
 use sha256::Sha256Digest;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpStream;
@@ -200,6 +202,18 @@ impl Service<Uri> for TlsConnector {
                     matched
                 });
             } else {
+                let param = config.param_mut();
+                param.set_hostflags(X509CheckFlags::NO_PARTIAL_WILDCARDS);
+                match name.parse::<IpAddr>() {
+                    Ok(ip) => param.set_ip(ip),
+                    Err(_) => param.set_host(&name),
+                }
+                .map_err(|setup| ConnectFailure::Tls(TlsFailure::Setup(setup)))?;
+                // X509_VERIFY_PARAM is configured directly above; disable rust-openssl's
+                // built-in hostname verification so BoringSSL (whose SSL_CTX callback is
+                // replaced by set_verify_callback) and OpenSSL share the exact same path
+                // without duplicate setup or dead ex_data, while keeping SNI enabled.
+                config.set_verify_hostname(false);
                 let slot = Arc::clone(&captured_untrusted);
                 config.set_verify_callback(SslVerifyMode::PEER, move |preverify_ok, ctx| {
                     if !preverify_ok {

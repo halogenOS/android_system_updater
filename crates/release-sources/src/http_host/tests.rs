@@ -671,8 +671,13 @@ async fn self_signed_cert_with_hostname_mismatch_preserves_self_signed_and_error
     );
 }
 
-#[tokio::test]
-async fn private_ca_signed_leaf_is_not_reported_as_self_signed() {
+#[derive(Clone, Copy)]
+enum LeafSubjectAltName<'a> {
+    Dns(&'a str),
+    Ip(&'a str),
+}
+
+fn build_ca_signed_certificate(leaf_san: LeafSubjectAltName<'_>) -> (X509, PKey<Private>, X509) {
     use openssl::asn1::Asn1Time;
     use openssl::bn::BigNum;
     use openssl::ec::{EcGroup, EcKey};
@@ -706,10 +711,13 @@ async fn private_ca_signed_leaf_is_not_reported_as_self_signed() {
     ca_builder.sign(&ca_key, MessageDigest::sha256()).unwrap();
     let ca_cert = ca_builder.build();
 
+    let common_name = match leaf_san {
+        LeafSubjectAltName::Dns(name) | LeafSubjectAltName::Ip(name) => name,
+    };
     let leaf_key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
     let mut leaf_name = X509NameBuilder::new().unwrap();
     leaf_name
-        .append_entry_by_nid(Nid::COMMONNAME, "localhost")
+        .append_entry_by_nid(Nid::COMMONNAME, common_name)
         .unwrap();
     let leaf_name = leaf_name.build();
     let mut leaf_builder = X509::builder().unwrap();
@@ -725,13 +733,26 @@ async fn private_ca_signed_leaf_is_not_reported_as_self_signed() {
     leaf_builder
         .set_not_after(&Asn1Time::days_from_now(1).unwrap())
         .unwrap();
-    let san = SubjectAlternativeName::new()
-        .dns("localhost")
-        .build(&leaf_builder.x509v3_context(Some(&ca_cert), None))
-        .unwrap();
+    let san = match leaf_san {
+        LeafSubjectAltName::Dns(dns) => SubjectAlternativeName::new()
+            .dns(dns)
+            .build(&leaf_builder.x509v3_context(Some(&ca_cert), None)),
+        LeafSubjectAltName::Ip(ip) => SubjectAlternativeName::new()
+            .ip(ip)
+            .build(&leaf_builder.x509v3_context(Some(&ca_cert), None)),
+    }
+    .unwrap();
     leaf_builder.append_extension(san).unwrap();
     leaf_builder.sign(&ca_key, MessageDigest::sha256()).unwrap();
     let leaf_cert = leaf_builder.build();
+
+    (ca_cert, leaf_key, leaf_cert)
+}
+
+#[tokio::test]
+async fn private_ca_signed_leaf_is_not_reported_as_self_signed() {
+    let (ca_cert, leaf_key, leaf_cert) =
+        build_ca_signed_certificate(LeafSubjectAltName::Dns("localhost"));
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -766,6 +787,149 @@ async fn private_ca_signed_leaf_is_not_reported_as_self_signed() {
     assert_eq!(certificate.der, leaf_cert.to_der().unwrap());
     assert!(certificate.subject.contains("CN=localhost"));
     assert!(certificate.issuer.contains("CN=Private Test CA"));
+}
+
+#[tokio::test]
+async fn ip_literal_self_signed_cert_succeeds_after_pinning() {
+    let (key, certificate) = build_self_signed_certificate("otherhost");
+    let (_, other_root) = build_self_signed_certificate("unrelated-ca");
+    let expected_der = certificate.to_der().unwrap();
+    let expected_sha256 = sha256::Sha256Digest::of(&expected_der);
+
+    let (port, serving) = serve_tls_once(&key, &certificate, |tls| {
+        reply_and_close(tls, b"strict-fail");
+    });
+    let address = Url::parse(&format!("https://127.0.0.1:{port}/file")).unwrap();
+    let strict_host = HttpHost::new("updater-test", build_trust_roots(&other_root)).unwrap();
+    let failure = strict_host
+        .get_detailed(HostRequest::file(&address))
+        .await
+        .err()
+        .unwrap();
+    serving.join().unwrap();
+
+    let captured = match failure {
+        DetailedRequestFailure::UntrustedCertificate {
+            host,
+            port: cert_port,
+            certificate,
+        } => {
+            assert_eq!(host, "127.0.0.1");
+            assert_eq!(cert_port, port);
+            certificate
+        }
+        DetailedRequestFailure::Request(other) => {
+            panic!("expected UntrustedCertificate, got {other:?}");
+        }
+    };
+    assert!(captured.is_self_signed);
+    assert_eq!(captured.der, expected_der);
+    assert_eq!(captured.sha256, expected_sha256);
+
+    let (retry_port, retry_serving) = serve_tls_once(&key, &certificate, |tls| {
+        reply_and_close(tls, b"pinned-ip-ok");
+    });
+    let retry_address = Url::parse(&format!("https://127.0.0.1:{retry_port}/file")).unwrap();
+    let pinned = PinnedCertificate::for_url(&retry_address, captured.der).unwrap();
+    let pinned_host = strict_host.with_pinned(pinned).unwrap();
+    let response = pinned_host
+        .get_detailed(HostRequest::file(&retry_address))
+        .await
+        .unwrap();
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(read_body_bytes(response).await, b"pinned-ip-ok");
+    retry_serving.join().unwrap();
+}
+
+#[tokio::test]
+async fn ca_trusted_cert_for_other_hostname_is_rejected_as_untrusted() {
+    let (ca_cert, leaf_key, leaf_cert) =
+        build_ca_signed_certificate(LeafSubjectAltName::Dns("otherhost"));
+    let (port, serving) = serve_tls_once(&leaf_key, &leaf_cert, |tls| {
+        reply_and_close(tls, b"wrong-host");
+    });
+    let address = build_tls_address(port);
+    let host = HttpHost::new("updater-test", build_trust_roots(&ca_cert)).unwrap();
+    let failure = host
+        .get_detailed(HostRequest::file(&address))
+        .await
+        .err()
+        .unwrap();
+    serving.join().unwrap();
+
+    let DetailedRequestFailure::UntrustedCertificate {
+        host: failed_host,
+        port: failed_port,
+        certificate,
+    } = failure
+    else {
+        panic!("expected UntrustedCertificate, got {failure:?}");
+    };
+    assert_eq!(failed_host, "localhost");
+    assert_eq!(failed_port, port);
+    assert!(!certificate.is_self_signed);
+    assert_eq!(certificate.der, leaf_cert.to_der().unwrap());
+    assert!(
+        certificate
+            .verify_error
+            .to_ascii_lowercase()
+            .contains("hostname"),
+        "expected hostname mismatch verify_error, got: {}",
+        certificate.verify_error
+    );
+}
+
+#[tokio::test]
+async fn ca_trusted_cert_for_matching_ip_succeeds() {
+    let (ca_cert, leaf_key, leaf_cert) =
+        build_ca_signed_certificate(LeafSubjectAltName::Ip("127.0.0.1"));
+    let (port, serving) = serve_tls_once(&leaf_key, &leaf_cert, |tls| {
+        reply_and_close(tls, b"ip-ok");
+    });
+    let address = Url::parse(&format!("https://127.0.0.1:{port}/file")).unwrap();
+    let host = HttpHost::new("updater-test", build_trust_roots(&ca_cert)).unwrap();
+    let response = host
+        .get_detailed(HostRequest::file(&address))
+        .await
+        .unwrap();
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(read_body_bytes(response).await, b"ip-ok");
+    serving.join().unwrap();
+}
+
+#[tokio::test]
+async fn ca_trusted_cert_for_other_ip_is_rejected_as_untrusted() {
+    let (ca_cert, leaf_key, leaf_cert) =
+        build_ca_signed_certificate(LeafSubjectAltName::Ip("127.0.0.2"));
+    let (port, serving) = serve_tls_once(&leaf_key, &leaf_cert, |tls| {
+        reply_and_close(tls, b"wrong-ip");
+    });
+    let address = Url::parse(&format!("https://127.0.0.1:{port}/file")).unwrap();
+    let host = HttpHost::new("updater-test", build_trust_roots(&ca_cert)).unwrap();
+    let failure = host
+        .get_detailed(HostRequest::file(&address))
+        .await
+        .err()
+        .unwrap();
+    serving.join().unwrap();
+
+    let DetailedRequestFailure::UntrustedCertificate {
+        host: failed_host,
+        port: failed_port,
+        certificate,
+    } = failure
+    else {
+        panic!("expected UntrustedCertificate, got {failure:?}");
+    };
+    assert_eq!(failed_host, "127.0.0.1");
+    assert_eq!(failed_port, port);
+    assert!(!certificate.is_self_signed);
+    assert_eq!(certificate.der, leaf_cert.to_der().unwrap());
+    assert!(
+        certificate.verify_error.to_ascii_lowercase().contains("ip"),
+        "expected IP mismatch verify_error, got: {}",
+        certificate.verify_error
+    );
 }
 
 #[tokio::test]
