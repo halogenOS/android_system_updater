@@ -12,7 +12,10 @@ rust_binary {
     edition: "2024",
     system_ext_specific: true,
     init_rc: ["updaterd.rc"],
-    required: ["slotreaderd"],
+    required: [
+        "permissions-updaterd.xml",
+        "slotreaderd",
+    ],
     prefer_rlib: true,
     cfgs: select(product_variable("debuggable"), {
         true: ["debuggable"],
@@ -37,4 +40,11 @@ rust_binary {
         true: ["libbase64_rust"],
         default: [],
     }),
+}
+
+prebuilt_etc {
+    name: "permissions-updaterd.xml",
+    src: "permissions-updaterd.xml",
+    sub_dir: "permissions",
+    system_ext_specific: true,
 }
