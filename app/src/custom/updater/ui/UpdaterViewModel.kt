@@ -129,6 +129,7 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
         updater.installer.session,
         updater.installer.lastStop,
         updater.installer.lastNetworkPause,
+        updater.installer.skipOptimization,
         ::InstallerView,
     ).stateIn(viewModelScope, SharingStarted.Eagerly, readInstallerView())
 
@@ -369,10 +370,13 @@ class UpdaterViewModel(private val updater: Updater) : ViewModel() {
 
     fun pause() = updater.installer.pause()
 
+    fun skipOptionalPostinstall() = updater.installer.skipOptionalPostinstall()
+
     private fun readInstallerView() = InstallerView(
         updater.installer.session.value,
         updater.installer.lastStop.value,
         updater.installer.lastNetworkPause.value,
+        updater.installer.skipOptimization.value,
     )
 
     fun installTonight(release: OfferedRelease) {

@@ -58,7 +58,7 @@ class Updater(context: Context, val scope: CoroutineScope) {
         io = Dispatchers.IO,
     )
     private val finder = ServiceFinder(Dispatchers.IO)
-    val engine = UpdateEngineController(scope, finder)
+    val engine = UpdateEngineController(scope, finder, Dispatchers.IO)
     val notifications = UpdateNotifications(context)
     val jobs = UpdateJobs(context, context.getSystemService(JobScheduler::class.java))
     private val daemon = UpdaterDaemon(Dispatchers.IO, finder)

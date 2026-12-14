@@ -5,6 +5,7 @@ package custom.updater.engine
 
 import android.os.Handler
 import android.os.IBinder
+import android.os.IUpdateEngine
 import android.os.Looper
 import android.os.RemoteException
 import android.os.UpdateEngine
@@ -15,6 +16,7 @@ import custom.updater.binder.ServiceLookup
 import kotlin.coroutines.resume
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +26,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 sealed interface EngineCall {
     data object Accepted : EngineCall
@@ -56,12 +59,14 @@ fun interface EngineEventListener {
 class UpdateEngineController(
     private val scope: CoroutineScope,
     private val finder: ServiceFinder,
+    private val io: CoroutineDispatcher,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val mutableState = MutableStateFlow<EngineState?>(null)
     private val mutableReach = MutableStateFlow(EngineReach.CONNECTING)
     private val listeners = mutableListOf<EngineEventListener>()
     private var engine: UpdateEngine? = null
+    private var binder: IUpdateEngine? = null
     private var binding = 0L
     private var cleanup: CleanupProgress = CleanupProgress.NotRunning
 
@@ -97,6 +102,14 @@ class UpdateEngineController(
 
     fun cancelApplying(): EngineCall = call("cancel") { cancel() }
 
+    suspend fun skipOptionalPostinstall(): EngineCall {
+        assertMainThread()
+        val bound = binder ?: return EngineCall.Refused("update_engine is not bound")
+        return withContext(io) {
+            runEngineCall("skipOptionalPostinstall") { bound.skipOptionalPostinstall() }
+        }
+    }
+
     private suspend fun keepBound() {
         try {
             bindWhileReachable()
@@ -110,7 +123,7 @@ class UpdateEngineController(
         while (true) {
             val service = findService() ?: return
             mutableReach.value = EngineReach.CONNECTING
-            when (bindTo()) {
+            when (bindTo(service)) {
                 Binding.BOUND -> {
                     rebindDelay = FIRST_REBIND_DELAY
                     mutableReach.value = EngineReach.CONNECTED
@@ -163,7 +176,7 @@ class UpdateEngineController(
         return null
     }
 
-    private fun bindTo(): Binding {
+    private fun bindTo(service: IBinder): Binding {
         val created = try {
             UpdateEngine()
         } catch (refusal: SecurityException) {
@@ -175,6 +188,7 @@ class UpdateEngineController(
         }
         val current = ++binding
         engine = created
+        binder = IUpdateEngine.Stub.asInterface(service)
         val bound = try {
             created.bind(callbackFor(current), mainHandler)
         } catch (refusal: SecurityException) {
@@ -225,6 +239,7 @@ class UpdateEngineController(
     }
 
     private fun unbind() {
+        binder = null
         val bound = engine ?: return
         engine = null
         try {
@@ -254,13 +269,16 @@ class UpdateEngineController(
     private inline fun call(name: String, block: UpdateEngine.() -> Unit): EngineCall {
         assertMainThread()
         val bound = engine ?: return EngineCall.Refused("update_engine is not bound")
-        return try {
-            bound.block()
-            EngineCall.Accepted
-        } catch (refusal: RuntimeException) {
-            Log.w(TAG, "update_engine refused $name", refusal)
-            EngineCall.Refused(refusal.message ?: refusal.javaClass.simpleName)
-        }
+        return runEngineCall(name) { bound.block() }
+    }
+
+    private inline fun runEngineCall(name: String, block: () -> Unit): EngineCall = try {
+        block()
+        EngineCall.Accepted
+    } catch (refusal: Exception) {
+        if (refusal !is RemoteException && refusal !is RuntimeException) throw refusal
+        Log.w(TAG, "update_engine refused $name", refusal)
+        EngineCall.Refused(refusal.message ?: refusal.javaClass.simpleName)
     }
 
     private fun assertMainThread() {

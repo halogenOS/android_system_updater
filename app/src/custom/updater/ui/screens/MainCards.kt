@@ -9,6 +9,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import custom.updater.R
 import custom.updater.install.InstallStep
+import custom.updater.install.SkipOptimizationState
 import custom.updater.release.InstallTarget
 import custom.updater.schedule.NightSpan
 import custom.updater.text.formatAmount
@@ -95,6 +96,8 @@ fun InstallingCard(screen: MainScreen.Installing, model: UpdaterViewModel) {
     val note = when {
         screen.paused -> screen.pauseReason?.let(context::formatNetworkPause) ?: stringResource(R.string.paused)
         screen.retrying -> stringResource(R.string.retrying)
+        screen.skipOptimization == SkipOptimizationState.SKIPPING -> stringResource(R.string.skipping_optimization)
+        screen.skipOptimization == SkipOptimizationState.UNAVAILABLE -> stringResource(R.string.optimization_cannot_be_skipped)
         progress.step == InstallStep.WRITING -> screen.download?.remaining?.let(context::formatTimeLeft)
         else -> null
     }
@@ -125,14 +128,30 @@ fun InstallingCard(screen: MainScreen.Installing, model: UpdaterViewModel) {
             )
         },
     )
+    val showSkip = screen.canSkipOptimization
     VesselFloor(
-        listOf(
-            if (screen.paused) {
-                FloorButton(stringResource(R.string.action_resume), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, { model.resume(screen.target) })
-            } else {
-                FloorButton(stringResource(R.string.action_pause), UpdaterIcon.PAUSE, ButtonEmphasis.TONAL, model::pause)
-            },
-        ),
+        stacked = showSkip,
+        buttons = if (screen.paused) {
+            listOf(
+                FloorButton(stringResource(R.string.action_resume), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, { model.resume(screen.target) }),
+            )
+        } else {
+            listOfNotNull(
+                FloorButton(
+                    label = stringResource(R.string.action_pause),
+                    icon = UpdaterIcon.PAUSE,
+                    emphasis = ButtonEmphasis.TONAL,
+                    onClick = model::pause,
+                ),
+                FloorButton(
+                    label = stringResource(R.string.action_skip_optimizing),
+                    icon = UpdaterIcon.SKIP_FORWARD,
+                    emphasis = ButtonEmphasis.TONAL,
+                    onClick = model::skipOptionalPostinstall,
+                    enabled = screen.skipOptimization != SkipOptimizationState.SKIPPING,
+                ).takeIf { showSkip },
+            )
+        },
     )
 }
 

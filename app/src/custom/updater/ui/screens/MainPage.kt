@@ -48,7 +48,7 @@ private val MainScreen.look: CardLook
             tone = UpdaterColors::blue,
             level = progress.level,
             entry = FillEntry(fromLevel = 0f, durationMillis = 1_600),
-            floor = FloorHeight,
+            floor = if (canSkipOptimization) StackedFloorHeight else FloorHeight,
             surface = if (paused) FillSurface.STILL_WAVE else FillSurface.WAVE,
         )
         is MainScreen.Ready -> CardLook(

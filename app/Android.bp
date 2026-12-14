@@ -45,6 +45,7 @@ genrule {
         "rotate-cw " +
         "shield-check " +
         "signal " +
+        "skip-forward " +
         "sliders-horizontal " +
         "smartphone",
 }

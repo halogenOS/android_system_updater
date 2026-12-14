@@ -9,6 +9,7 @@ import custom.updater.daemon.AppliedReport
 import custom.updater.daemon.OpenedPayload
 import custom.updater.daemon.PayloadEvent
 import custom.updater.daemon.UpdaterDaemon
+import custom.updater.engine.EngineCall
 import custom.updater.engine.EngineErrorCode
 import custom.updater.engine.EngineStatus
 import custom.updater.engine.PayloadSource
@@ -98,6 +99,12 @@ enum class NetworkPauseReason {
     NEEDS_UNMETERED_NETWORK,
 }
 
+enum class SkipOptimizationState {
+    IDLE,
+    SKIPPING,
+    UNAVAILABLE,
+}
+
 data class PayloadSession(
     val target: InstallTarget,
     val writing: Boolean = false,
@@ -166,7 +173,10 @@ class Installer(
     private val mutableSession = MutableStateFlow<PayloadSession?>(null)
     private val mutableLastStop = MutableStateFlow<InstallStop?>(null)
     private val mutableLastNetworkPause = MutableStateFlow<NetworkPause?>(null)
+    private val mutableSkipOptimization = MutableStateFlow(SkipOptimizationState.IDLE)
     private var sessionJob: Job? = null
+    private var skipJob: Job? = null
+    private var skipAcceptedAtProgress: Float? = null
     private var pausing = false
     private var activeRemoteOta: RemoteOtaPackage? = null
     private val runs = EngineRuns(engine, ::recordCompletionOutsideSession)
@@ -176,6 +186,8 @@ class Installer(
     val lastStop: StateFlow<InstallStop?> = mutableLastStop.asStateFlow()
 
     val lastNetworkPause: StateFlow<NetworkPause?> = mutableLastNetworkPause.asStateFlow()
+
+    val skipOptimization: StateFlow<SkipOptimizationState> = mutableSkipOptimization.asStateFlow()
 
     val hasPausedLocalInstall: Boolean
         get() = records.record.value.attempt?.let {
@@ -189,6 +201,7 @@ class Installer(
         assertMainThread()
         runs.start()
         scope.launch { reportAppliedUpdatesWithoutSession() }
+        scope.launch { watchSkipOptimization() }
     }
 
     fun unconsentedStockHosts(release: OfferedRelease): List<StockHost> {
@@ -278,6 +291,7 @@ class Installer(
             !sessionRuns && records.record.value.attempt?.suspendedInEngine == true -> return
         }
         pausing = true
+        resetSkipOptimization()
         val activeTarget = mutableSession.value?.target
         val paused = runs.stopForPause()
         val job = sessionJob
@@ -306,6 +320,46 @@ class Installer(
         }
     }
 
+    fun skipOptionalPostinstall() {
+        assertMainThread()
+        if (mutableSkipOptimization.value == SkipOptimizationState.SKIPPING || skipJob?.isActive == true || pausing) return
+        val current = engine.state.value ?: return
+        if (current.status != EngineStatus.FINALIZING) return
+        val startingProgress = current.progress.takeUnless(Float::isNaN) ?: 0f
+        skipAcceptedAtProgress = null
+        mutableSkipOptimization.value = SkipOptimizationState.SKIPPING
+        skipJob = scope.launch {
+            try {
+                when (val call = engine.skipOptionalPostinstall()) {
+                    EngineCall.Accepted -> {
+                        val latest = engine.state.value
+                        when {
+                            latest == null ||
+                                (latest.status != EngineStatus.FINALIZING && latest.status != EngineStatus.UPDATED_NEED_REBOOT) ->
+                                mutableSkipOptimization.value = SkipOptimizationState.IDLE
+                            latest.status == EngineStatus.FINALIZING &&
+                                latest.progress > startingProgress &&
+                                latest.progress < 1f ->
+                                mutableSkipOptimization.value = SkipOptimizationState.IDLE
+                            latest.status == EngineStatus.FINALIZING ->
+                                skipAcceptedAtProgress = startingProgress
+                        }
+                    }
+                    is EngineCall.Refused -> {
+                        Log.w(TAG, "update_engine refused to skip optional postinstall: ${call.cause}")
+                        mutableSkipOptimization.value = if (engine.state.value?.status == EngineStatus.FINALIZING) {
+                            SkipOptimizationState.UNAVAILABLE
+                        } else {
+                            SkipOptimizationState.IDLE
+                        }
+                    }
+                }
+            } finally {
+                if (skipJob === coroutineContext[Job]) skipJob = null
+            }
+        }
+    }
+
     private fun findCannotStart(): InstallCannotStart? {
         if (!system.supportsInAppUpdates) return InstallCannotStart.IN_APP_UPDATES_UNAVAILABLE
         if (sessionJob?.isActive == true || pausing) return InstallCannotStart.ANOTHER_INSTALL_RUNS
@@ -325,6 +379,7 @@ class Installer(
         val inbox = Channel<RunEnd>(Channel.UNLIMITED)
         mutableLastStop.value = null
         mutableLastNetworkPause.value = null
+        resetSkipOptimization()
         mutableSession.value = PayloadSession(target, writing = initiallyWriting)
         sessionJob = scope.launch {
             try {
@@ -464,6 +519,37 @@ class Installer(
             return when (ended) {
                 is RunEnd.Completed -> finishEngineRun(ended.code) { SessionEnd.Applied(careMapProblem = null) }
                 is RunEnd.EngineLost -> SessionEnd.Stopped(UpdateProblem.EngineStopped)
+            }
+        }
+    }
+
+    private fun resetSkipOptimization() {
+        skipJob?.cancel()
+        skipJob = null
+        skipAcceptedAtProgress = null
+        mutableSkipOptimization.value = SkipOptimizationState.IDLE
+    }
+
+    private suspend fun watchSkipOptimization() {
+        engine.state.collect { state ->
+            when {
+                state == null -> resetSkipOptimization()
+                state.status == EngineStatus.FINALIZING -> {
+                    val anchor = skipAcceptedAtProgress
+                    if (mutableSkipOptimization.value == SkipOptimizationState.SKIPPING &&
+                        anchor != null &&
+                        state.progress > anchor &&
+                        state.progress < 1f
+                    ) {
+                        resetSkipOptimization()
+                    }
+                }
+                state.status == EngineStatus.UPDATED_NEED_REBOOT -> {
+                    if (mutableSkipOptimization.value == SkipOptimizationState.UNAVAILABLE) {
+                        resetSkipOptimization()
+                    }
+                }
+                else -> resetSkipOptimization()
             }
         }
     }
@@ -698,6 +784,7 @@ class Installer(
     }
 
     private suspend fun markApplied(target: InstallTarget, careMapProblem: UpdateProblem?) {
+        resetSkipOptimization()
         careMapProblem?.let { Log.e(TAG, "updaterd did not write the care map: ${it.technicalSummary}") }
         val record = records.update { it.withAttemptApplied(careMapProblem) }
         events.onApplied(target, record.attempt?.origin)

@@ -55,6 +55,9 @@
     <string name="step_finishing">Optimizing apps</string>
     <string name="action_pause">Pause</string>
     <string name="action_resume">Resume</string>
+    <string name="action_skip_optimizing">Skip optimizing</string>
+    <string name="skipping_optimization">Skipping optimization…</string>
+    <string name="optimization_cannot_be_skipped">This step can\'t be skipped</string>
     <string name="use_phone_meanwhile">You can keep using your phone while this installs.</string>
 
     <string name="state_ready">Ready to restart</string>

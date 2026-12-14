@@ -51,6 +51,7 @@ enum class UpdaterIcon(private val parts: List<IconPart>) {
     MOON(GeneratedLucideIcons.MOON),
     CLOCK(GeneratedLucideIcons.CLOCK),
     PAUSE(GeneratedLucideIcons.PAUSE),
+    SKIP_FORWARD(GeneratedLucideIcons.SKIP_FORWARD),
     NOTES(GeneratedLucideIcons.FILE_TEXT),
     TUNE(GeneratedLucideIcons.SLIDERS_HORIZONTAL),
     STEP_DONE(GeneratedLucideIcons.CIRCLE_CHECK),

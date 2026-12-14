@@ -6,12 +6,14 @@ package custom.updater.ui
 import custom.updater.check.CheckState
 import custom.updater.daemon.CheckStage
 import custom.updater.engine.EngineState
+import custom.updater.engine.EngineStatus
 import custom.updater.install.DownloadProgress
 import custom.updater.install.InstallProgress
 import custom.updater.install.InstallStop
 import custom.updater.install.NetworkPause
 import custom.updater.install.NetworkPauseReason
 import custom.updater.install.PayloadSession
+import custom.updater.install.SkipOptimizationState
 import custom.updater.install.readInstallProgress
 import custom.updater.outcome.AttemptOutcome
 import custom.updater.outcome.judgeAttempt
@@ -57,6 +59,8 @@ sealed interface MainScreen {
         val paused: Boolean,
         val pauseReason: NetworkPauseReason?,
         val retrying: Boolean,
+        val canSkipOptimization: Boolean,
+        val skipOptimization: SkipOptimizationState,
     ) : MainScreen
 
     data class Ready(
@@ -86,6 +90,7 @@ data class InstallerView(
     val session: PayloadSession?,
     val lastStop: InstallStop?,
     val lastNetworkPause: NetworkPause?,
+    val skipOptimization: SkipOptimizationState,
 )
 
 fun deriveMainScreen(
@@ -128,16 +133,26 @@ fun deriveMainScreen(
         outcome is AttemptOutcome.ReadyToRestart -> MainScreen.Ready(facts, outcome.attempt, record.scheduledNightRestart != null)
         installingTarget != null -> {
             val paused = session == null && attemptInEngine?.suspendedInEngine == true
+            val progress = readInstallProgress(installingTarget, session, engine)
+            val canSkipOptimization = status == EngineStatus.FINALIZING && !paused && session?.writing != false
+            val skipOptimization = when {
+                canSkipOptimization -> installer.skipOptimization
+                status == EngineStatus.UPDATED_NEED_REBOOT && !paused && installer.skipOptimization == SkipOptimizationState.SKIPPING ->
+                    SkipOptimizationState.SKIPPING
+                else -> SkipOptimizationState.IDLE
+            }
             MainScreen.Installing(
                 facts = facts,
                 target = installingTarget,
-                progress = readInstallProgress(installingTarget, session, engine),
+                progress = progress,
                 download = session?.download,
                 paused = paused,
                 pauseReason = installer.lastNetworkPause
                     ?.takeIf { paused && it.target == installingTarget }
                     ?.reason,
                 retrying = session?.retrying == true,
+                canSkipOptimization = canSkipOptimization,
+                skipOptimization = skipOptimization,
             )
         }
         outcome is AttemptOutcome.RolledBack -> MainScreen.RolledBack(facts, outcome.attempt)
