@@ -49,7 +49,7 @@ private fun settingsRow(facts: PageFacts, openSettings: () -> Unit) = GroupRow.L
 
 @Composable
 private fun localInstallRow(pickLocalZip: () -> Unit) = GroupRow.Link(
-    icon = UpdaterIcon.DOWNLOAD,
+    icon = UpdaterIcon.HARD_DRIVE_UPLOAD,
     title = stringResource(R.string.local_install_title),
     summary = stringResource(R.string.local_install_summary),
     onClick = pickLocalZip,
@@ -57,7 +57,7 @@ private fun localInstallRow(pickLocalZip: () -> Unit) = GroupRow.Link(
 
 @Composable
 private fun urlInstallRow(openUrlInstall: () -> Unit) = GroupRow.Link(
-    icon = UpdaterIcon.DOWNLOAD,
+    icon = UpdaterIcon.CLOUD_DOWNLOAD,
     title = stringResource(R.string.url_install_title),
     summary = stringResource(R.string.url_install_summary),
     onClick = openUrlInstall,

@@ -5,9 +5,57 @@ package {
     default_applicable_licenses: ["system_updater_license"],
 }
 
+python_binary_host {
+    name: "custom_updater_lucide_gen",
+    main: "tools/lucide_gen.py",
+    srcs: ["tools/lucide_gen.py"],
+}
+
+genrule {
+    name: "custom_updater_lucide",
+    tools: ["custom_updater_lucide_gen"],
+    srcs: [":lucide-icons-svg"],
+    out: [
+        "custom/updater/ui/components/GeneratedLucideIcons.kt",
+        "lucide-drawables.zip",
+    ],
+    cmd: "set -- $(in) && $(location custom_updater_lucide_gen) " +
+        "--icons-dir $$(dirname $$1) " +
+        "--kotlin-out $(location custom/updater/ui/components/GeneratedLucideIcons.kt) " +
+        "--drawable-zip-out $(location lucide-drawables.zip) " +
+        "--drawable ic_system_update=download " +
+        "arrow-left " +
+        "badge-check " +
+        "check " +
+        "chevron-right " +
+        "circle " +
+        "circle-check " +
+        "circle-dot " +
+        "clock " +
+        "clock-arrow-left " +
+        "cloud-download " +
+        "download " +
+        "file-text " +
+        "flask-conical " +
+        "hard-drive-upload " +
+        "layout-grid " +
+        "moon " +
+        "pause " +
+        "refresh-cw " +
+        "rotate-cw " +
+        "shield-check " +
+        "signal " +
+        "sliders-horizontal " +
+        "smartphone",
+}
+
 android_app {
     name: "CustomUpdater",
-    srcs: ["src/**/*.kt"],
+    srcs: [
+        "src/**/*.kt",
+        ":custom_updater_lucide{custom/updater/ui/components/GeneratedLucideIcons.kt}",
+    ],
+    resource_zips: [":custom_updater_lucide{lucide-drawables.zip}"],
     privileged: true,
     system_ext_specific: true,
     platform_apis: true,

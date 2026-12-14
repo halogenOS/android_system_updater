@@ -5,8 +5,6 @@ package custom.updater.ui.components
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.vector.PathBuilder
-import androidx.compose.ui.graphics.vector.PathNode
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -37,13 +35,6 @@ data class Scallop(
         outline.drop(1).forEach { lineTo(it.x, it.y) }
         close()
     }
-
-    fun toPathNodes(): List<PathNode> = PathBuilder().apply {
-        val outline = points
-        moveTo(outline.first().x, outline.first().y)
-        outline.drop(1).forEach { lineTo(it.x, it.y) }
-        close()
-    }.nodes
 }
 
 enum class MarkShape(val scallop: Scallop) {

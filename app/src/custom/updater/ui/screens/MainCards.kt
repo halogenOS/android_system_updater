@@ -179,9 +179,9 @@ fun RolledBackCard(
                 is InstallTarget.Published ->
                     FloorButton(stringResource(R.string.action_install_again), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, { model.install(target.release) })
                 is InstallTarget.LocalPackage ->
-                    FloorButton(stringResource(R.string.action_choose_another_file), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, pickLocalZip)
+                    FloorButton(stringResource(R.string.action_choose_another_file), UpdaterIcon.HARD_DRIVE_UPLOAD, ButtonEmphasis.FILLED, pickLocalZip)
                 is InstallTarget.RemotePackage ->
-                    FloorButton(stringResource(R.string.action_enter_url), UpdaterIcon.DOWNLOAD, ButtonEmphasis.FILLED, openUrlInstall)
+                    FloorButton(stringResource(R.string.action_enter_url), UpdaterIcon.CLOUD_DOWNLOAD, ButtonEmphasis.FILLED, openUrlInstall)
             }.takeIf { screen.facts.supportsInAppUpdates },
             FloorButton(stringResource(R.string.action_show_details), UpdaterIcon.NOTES, ButtonEmphasis.TONAL, { model.showDetails(attempt) }),
         ),

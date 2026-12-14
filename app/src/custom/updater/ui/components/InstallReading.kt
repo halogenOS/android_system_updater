@@ -3,7 +3,6 @@
 
 package custom.updater.ui.components
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,12 +16,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -122,7 +115,7 @@ fun InstallSteps(steps: List<InstallStepItem>) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 when (item.state) {
-                    StepState.DONE -> DoneStepIcon()
+                    StepState.DONE -> Icon(UpdaterIcon.STEP_DONE.vector, null, tint = tone.actionBackground, modifier = Modifier.size(20.dp))
                     StepState.NOW -> Icon(UpdaterIcon.STEP_NOW.vector, null, tint = tone.actionBackground, modifier = Modifier.size(20.dp))
                     StepState.NEXT -> Icon(UpdaterIcon.STEP_NEXT.vector, null, tint = tone.muted, modifier = Modifier.size(20.dp))
                 }
@@ -145,21 +138,3 @@ fun InstallSteps(steps: List<InstallStepItem>) {
         }
     }
 }
-
-@Composable
-private fun DoneStepIcon() {
-    val tone = LocalVesselTone.current
-    val check = Path().apply {
-        moveTo(7.9f, 12.2f)
-        relativeLineTo(2.7f, 2.7f)
-        relativeLineTo(5.5f, -5.6f)
-    }
-    Canvas(Modifier.size(20.dp)) {
-        scale(size.width / ICON_GRID, pivot = Offset.Zero) {
-            drawCircle(tone.actionBackground, radius = 9f, center = Offset(12f, 12f))
-            drawPath(check, tone.actionText, style = Stroke(width = 2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        }
-    }
-}
-
-private const val ICON_GRID = 24f
