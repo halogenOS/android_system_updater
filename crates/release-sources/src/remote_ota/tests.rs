@@ -213,8 +213,9 @@ async fn valid_remote_ota_zip_with_deflated_metadata_is_inspected_via_range() {
     let RemoteOtaInspection::Ready(pkg) = result else {
         panic!("expected Ready, got {result:?}");
     };
-    assert_eq!(pkg.display_name, "vendor/new/2");
+    assert_eq!(pkg.display_name, "My Build");
     assert!(!pkg.display_name.contains("secret-token"));
+    assert!(!pkg.display_name.contains("token=secret"));
     assert_eq!(pkg.host, "builds.example.com");
     assert_eq!(pkg.device, "panther");
     assert_eq!(pkg.pre_build.as_deref(), Some("vendor/base/1"));
@@ -254,7 +255,8 @@ async fn valid_remote_ota_zip_with_stored_metadata_and_zip64_succeeds() {
     let RemoteOtaInspection::Ready(pkg) = result else {
         panic!("expected Ready, got {result:?}");
     };
-    assert_eq!(pkg.display_name, "vendor/new/2");
+    assert_eq!(pkg.display_name, "update");
+    assert_eq!(pkg.post_build.as_deref(), Some("vendor/new/2"));
     assert_eq!(pkg.host, "ota.example.com:8443");
     assert_eq!(pkg.care_map, None);
     let start = usize::try_from(pkg.payload_offset).unwrap();
@@ -426,35 +428,103 @@ async fn invalid_payload_properties_and_changed_etag_are_rejected() {
 }
 
 #[tokio::test]
-async fn display_name_falls_back_to_device_and_date_then_host_never_url_path() {
-    let mut with_date_only = ZipSpec::valid(b"0123456789abcdef");
-    with_date_only.metadata.as_mut().unwrap().0 =
-        "ota-type=AB\npre-device=panther\npost-timestamp=1760000000\n".to_owned();
-    let RemoteOtaInspection::Ready(pkg_dated) = inspect_remote_ota_zip(
-        &RangeArchiveHost::new(with_date_only.build()),
-        "https://ota.example.com/d/top-secret-token",
-        "panther",
-    )
-    .await
-    else {
-        panic!("expected Ready");
-    };
-    assert_eq!(pkg_dated.display_name, "panther (2025-10-09)");
-    assert!(!pkg_dated.display_name.contains("top-secret"));
+async fn display_name_uses_decoded_url_zip_filename_instead_of_post_build() {
+    let fingerprint = "Vendor/panther/panther:15/AQ3A.240929.001/2604161140:user/release-keys";
+    let mut spec = ZipSpec::valid(b"0123456789abcdef");
+    spec.metadata.as_mut().unwrap().0 =
+        format!("ota-type=AB\npre-device=panther\npost-build={fingerprint}\npost-timestamp=1760000000\n");
+    let zip_bytes = spec.build();
 
-    let mut minimal = ZipSpec::valid(b"0123456789abcdef");
-    minimal.metadata.as_mut().unwrap().0 = "ota-type=AB\npre-device=panther\n".to_owned();
-    let RemoteOtaInspection::Ready(pkg_minimal) = inspect_remote_ota_zip(
-        &RangeArchiveHost::new(minimal.build()),
-        "https://ota.example.com:8443/d/top-secret-token",
-        "panther",
-    )
-    .await
-    else {
-        panic!("expected Ready");
-    };
-    assert_eq!(pkg_minimal.display_name, "ota.example.com:8443");
-    assert!(!pkg_minimal.display_name.contains("top-secret"));
+    for (url, expected) in [
+        (
+            "https://builds.example.com/releases/custom_panther-17.0-20261215-105900-UNOFFICIAL.zip",
+            "custom_panther-17.0-20261215-105900-UNOFFICIAL",
+        ),
+        (
+            "https://builds.example.com/d/secret/Release%2017.0%2B2026.ZIP///?token=secret",
+            "Release 17.0+2026",
+        ),
+        (
+            "https://builds.example.com/d/secret%2FRelease%201.zip?token=secret#frag",
+            "Release 1",
+        ),
+    ] {
+        let RemoteOtaInspection::Ready(pkg) = inspect_remote_ota_zip(
+            &RangeArchiveHost::new(zip_bytes.clone()),
+            url,
+            "panther",
+        )
+        .await
+        else {
+            panic!("expected Ready for {url}");
+        };
+        assert_eq!(pkg.display_name, expected, "url={url}");
+        assert_ne!(pkg.display_name, fingerprint);
+        assert_eq!(pkg.post_build.as_deref(), Some(fingerprint));
+    }
+}
+
+#[tokio::test]
+async fn display_name_falls_back_when_url_has_no_zip_filename_never_post_build() {
+    let fingerprint = "Vendor/panther/panther:15/AQ3A.240929.001/2604161140:user/release-keys";
+    let mut with_date = ZipSpec::valid(b"0123456789abcdef");
+    with_date.metadata.as_mut().unwrap().0 =
+        format!("ota-type=AB\npre-device=panther\npost-build={fingerprint}\npost-timestamp=1760000000\n");
+    let dated_zip = with_date.build();
+
+    for url in [
+        "https://ota.example.com/download",
+        "https://ota.example.com/",
+        "https://ota.example.com/d/top-secret-token",
+        "https://ota.example.com/%E2%80%8B.zip",
+        "https://ota.example.com/%E2%80%AEfoo.zip",
+    ] {
+        let RemoteOtaInspection::Ready(pkg) = inspect_remote_ota_zip(
+            &RangeArchiveHost::new(dated_zip.clone()),
+            url,
+            "panther",
+        )
+        .await
+        else {
+            panic!("expected Ready for {url}");
+        };
+        assert_eq!(pkg.display_name, "panther (2025-10-09)", "url={url}");
+        assert_ne!(pkg.display_name, fingerprint);
+        assert!(!pkg.display_name.contains("top-secret"));
+        assert_eq!(pkg.post_build.as_deref(), Some(fingerprint));
+    }
+
+    let mut without_date = ZipSpec::valid(b"0123456789abcdef");
+    without_date.metadata.as_mut().unwrap().0 =
+        format!("ota-type=AB\npre-device=panther\npost-build={fingerprint}\n");
+    let undated_zip = without_date.build();
+
+    for (url, expected) in [
+        ("https://ota.example.com/download", "ota.example.com"),
+        ("https://ota.example.com:8443/", "ota.example.com:8443"),
+        (
+            "https://ota.example.com:8443/d/top-secret-token",
+            "ota.example.com:8443",
+        ),
+        ("https://ota.example.com/.zip", "ota.example.com"),
+        ("https://ota.example.com/%20.zip", "ota.example.com"),
+        ("https://ota.example.com/%E2%80%8B.zip", "ota.example.com"),
+        ("https://ota.example.com/%E2%80%AEfoo.zip", "ota.example.com"),
+    ] {
+        let RemoteOtaInspection::Ready(pkg) = inspect_remote_ota_zip(
+            &RangeArchiveHost::new(undated_zip.clone()),
+            url,
+            "panther",
+        )
+        .await
+        else {
+            panic!("expected Ready for {url}");
+        };
+        assert_eq!(pkg.display_name, expected, "url={url}");
+        assert_ne!(pkg.display_name, fingerprint);
+        assert!(!pkg.display_name.contains("top-secret"));
+        assert_eq!(pkg.post_build.as_deref(), Some(fingerprint));
+    }
 }
 
 #[tokio::test]

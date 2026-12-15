@@ -91,7 +91,8 @@ pub enum RemoteOtaInvalid {
 /// Verified facts extracted from a remote A/B OTA ZIP archive.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RemoteOtaPackage {
-    /// Human-friendly package display name derived from package metadata or host.
+    /// Human-friendly package display name derived from the URL archive filename, build date, or
+    /// host.
     pub display_name: String,
     /// Canonical host name (with `:port` when non-443) serving the package.
     pub host: String,
@@ -279,7 +280,7 @@ async fn inspect_with_reader(
 
     let display_host = format_display_host(&reader.origin_host, reader.origin_port);
     let display_name = derive_display_name(
-        metadata.post_build.as_deref(),
+        &reader.url,
         running_device,
         metadata.built_at_seconds,
         &display_host,
@@ -730,13 +731,13 @@ fn format_display_host(host: &str, port: u16) -> String {
 }
 
 fn derive_display_name(
-    post_build: Option<&str>,
+    url: &Url,
     device: &str,
     built_at_seconds: Option<i64>,
     display_host: &str,
 ) -> String {
-    if let Some(post_build) = post_build.map(str::trim).filter(|value| !value.is_empty()) {
-        return post_build.to_owned();
+    if let Some(filename) = url_zip_filename(url) {
+        return filename;
     }
     if let Some(seconds) = built_at_seconds
         && let Some(built_at) = DateTime::from_timestamp(seconds, 0)
@@ -744,6 +745,78 @@ fn derive_display_name(
         return format!("{device} ({})", built_at.format("%Y-%m-%d"));
     }
     display_host.to_owned()
+}
+
+fn url_zip_filename(url: &Url) -> Option<String> {
+    let raw_segment = url
+        .path_segments()?
+        .rev()
+        .find(|segment| !segment.is_empty())?;
+    let decoded = percent_decode_utf8(raw_segment)?;
+    let leaf = decoded.rsplit(['/', '\\']).next()?.trim();
+    let stem = strip_zip_suffix(leaf)?.trim();
+    if stem.is_empty() || stem.chars().any(is_disallowed_display_char) {
+        return None;
+    }
+    Some(stem.to_owned())
+}
+
+fn is_disallowed_display_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+        )
+}
+
+fn strip_zip_suffix(name: &str) -> Option<&str> {
+    let suffix_start = name.len().checked_sub(4)?;
+    if name.is_char_boundary(suffix_start) && name[suffix_start..].eq_ignore_ascii_case(".zip") {
+        Some(&name[..suffix_start])
+    } else {
+        None
+    }
+}
+
+fn percent_decode_utf8(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
+                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
+        {
+            out.push((high << 4) | low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

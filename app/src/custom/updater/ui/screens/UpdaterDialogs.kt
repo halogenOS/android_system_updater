@@ -278,7 +278,6 @@ private fun ConfirmLocalInstallDialog(target: InstallTarget.LocalPackage, onInst
         details = listOfNotNull(
             stringResource(R.string.local_confirm_package) to target.displayName,
             target.device?.let { stringResource(R.string.local_confirm_device) to it },
-            target.postBuild?.takeIf { it != target.displayName }?.let { stringResource(R.string.local_confirm_build) to it },
             target.builtAt?.let { stringResource(R.string.local_confirm_built) to formatDate(it) },
             target.securityPatch?.let { stringResource(R.string.fact_security_patch) to formatDate(it) },
             stringResource(R.string.local_confirm_size) to context.formatBytes(target.payloadSize),
@@ -463,7 +462,6 @@ private fun ConfirmUrlInstallDialog(
             stringResource(R.string.local_confirm_package) to target.displayName,
             stringResource(R.string.url_confirm_host) to target.host,
             target.device?.let { stringResource(R.string.local_confirm_device) to it },
-            target.postBuild?.takeIf { it != target.displayName }?.let { stringResource(R.string.local_confirm_build) to it },
             target.builtAt?.let { stringResource(R.string.local_confirm_built) to formatDate(it) },
             target.securityPatch?.let { stringResource(R.string.fact_security_patch) to formatDate(it) },
             stringResource(R.string.local_confirm_size) to context.formatBytes(target.payloadSize),

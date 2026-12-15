@@ -5,7 +5,7 @@ package custom.updater;
 
 /** Facts read from a remote OTA ZIP archive over HTTPS Range requests. */
 parcelable RemotePackageFacts {
-    /** Human-friendly package display name derived from package metadata or host. */
+    /** Human-friendly package display name derived from the URL filename, build date, or host. */
     @utf8InCpp String displayName;
     /** The host (with `:port` when non-443) serving the remote package. */
     @utf8InCpp String host;

@@ -72,8 +72,9 @@ impl FolderAddress {
 
 /// An address redacted for logs and reports, without user information, query, or fragment.
 /// [`RedactedAddress::of`] keeps the path; [`RedactedAddress::origin_of`] keeps only the origin
-/// (`scheme://host` or `scheme://host:port` when non-default) so paths that may hold secret
-/// tokens are never logged or persisted.
+/// (`scheme://host` or `scheme://host:port` when non-default) so query strings, fragments, and
+/// path segments that may hold secret tokens are never logged or persisted (for remote OTA URLs,
+/// only a sanitized final `.zip` filename segment may be used as `display_name`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RedactedAddress(String);
 

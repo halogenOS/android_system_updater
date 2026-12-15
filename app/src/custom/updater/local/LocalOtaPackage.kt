@@ -18,6 +18,9 @@ import custom.updater.release.InstallTarget
 import custom.updater.release.LocalPackageReason
 import custom.updater.release.SystemBuild
 import java.io.IOException
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -70,7 +73,7 @@ class LocalOtaInspector(
             }
 
             val target = InstallTarget.LocalPackage(
-                displayName = resolveDisplayName(uri, parsed.postBuild),
+                displayName = resolveDisplayName(uri, parsed.device, parsed.builtAt),
                 device = parsed.device,
                 postBuild = parsed.postBuild,
                 builtAt = parsed.builtAt,
@@ -191,7 +194,7 @@ class LocalOtaInspector(
         }
     }
 
-    private fun resolveDisplayName(uri: Uri, postBuild: String?): String {
+    private fun resolveDisplayName(uri: Uri, device: String, builtAt: Instant?): String {
         val queried = try {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -204,16 +207,42 @@ class LocalOtaInspector(
             Log.w(TAG, "invalid URI querying display name for local OTA URI", failure)
             null
         }
-        return queried?.takeIf(String::isNotBlank)?.let(::stripZipSuffix)
-            ?: postBuild?.takeIf(String::isNotBlank)
-            ?: uri.lastPathSegment?.takeIf(String::isNotBlank)?.let(::stripZipSuffix)
+        return cleanPackageFilename(queried)
+            ?: extractZipFilenameFromUri(uri)
+            ?: builtAt?.let { "$device (${DateTimeFormatter.ISO_LOCAL_DATE.format(it.atZone(ZoneId.systemDefault()))})" }
             ?: uri.toString()
     }
 
     private companion object {
         const val TAG = "LocalOtaInspector"
 
-        fun stripZipSuffix(name: String): String =
-            if (name.endsWith(".zip", ignoreCase = true) && name.length > 4) name.dropLast(4) else name
+        fun extractZipFilenameFromUri(uri: Uri): String? {
+            val segment = uri.lastPathSegment?.takeIf(String::isNotBlank) ?: return null
+            val leaf = when {
+                uri.scheme.equals("content", ignoreCase = true) -> when {
+                    '/' in segment -> segment.substringAfterLast('/')
+                    ':' in segment && segment.substringBefore(':').none(Char::isWhitespace) ->
+                        segment.substringAfter(':')
+                    else -> segment
+                }
+                else -> segment.substringAfterLast('/')
+            }.trim()
+            if (!leaf.endsWith(".zip", ignoreCase = true)) return null
+            return cleanPackageFilename(leaf)
+        }
+
+        fun cleanPackageFilename(raw: String?): String? {
+            val trimmed = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
+            val stem = if (trimmed.endsWith(".zip", ignoreCase = true)) {
+                trimmed.dropLast(4).trim()
+            } else {
+                trimmed
+            }
+            return stem.takeIf {
+                it.isNotEmpty() && it.none { ch ->
+                    ch.isISOControl() || Character.getType(ch) == Character.FORMAT.toInt()
+                }
+            }
+        }
     }
 }

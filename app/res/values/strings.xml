@@ -175,7 +175,6 @@
     <string name="local_confirm_title">Install local update?</string>
     <string name="local_confirm_package">Package</string>
     <string name="local_confirm_device">Device</string>
-    <string name="local_confirm_build">Build</string>
     <string name="local_confirm_built">Build date</string>
     <string name="local_confirm_size">Update size</string>
     <string name="action_install">Install</string>
