@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -24,14 +25,22 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import custom.updater.R
 import custom.updater.ui.theme.UpdaterType
 
+private enum class InstallReadingSlot {
+    PERCENT,
+    DETAIL_SIDE,
+    DETAIL_BELOW,
+}
+
 @Composable
 fun InstallReading(percent: Int, amount: String?, note: String?, label: String, description: String) {
     val tone = LocalVesselTone.current
-    Row(
+    val hasDetail = amount != null || note != null
+    SubcomposeLayout(
         Modifier
             .fillMaxWidth()
             .padding(start = 24.dp, end = 24.dp, top = 14.dp)
@@ -40,46 +49,93 @@ fun InstallReading(percent: Int, amount: String?, note: String?, label: String, 
                 stateDescription = description
                 progressBarRangeInfo = ProgressBarRangeInfo(percent / 100f, 0f..1f)
             },
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Top,
-    ) {
-        Row(Modifier.offset(x = (-5).dp)) {
+    ) { constraints ->
+        val maxWidth = constraints.maxWidth
+        val loose = Constraints(maxWidth = maxWidth, maxHeight = Constraints.Infinity)
+        val percentPlaceable = subcompose(InstallReadingSlot.PERCENT) {
+            Row(Modifier.offset(x = (-4).dp)) {
+                Text(
+                    "$percent",
+                    style = UpdaterType.percent,
+                    color = tone.text,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.alignByBaseline(),
+                )
+                Text(
+                    PERCENT_SIGN,
+                    style = UpdaterType.percentUnit,
+                    color = tone.muted,
+                    modifier = Modifier.padding(start = 4.dp).alignByBaseline(),
+                )
+            }
+        }.first().measure(loose)
+
+        if (!hasDetail) {
+            return@SubcomposeLayout layout(maxWidth, percentPlaceable.height) {
+                percentPlaceable.placeRelative(0, 0)
+            }
+        }
+
+        val horizontalGap = 12.dp.roundToPx()
+        val sideTopOffset = 10.dp.roundToPx()
+        val stackedGap = 8.dp.roundToPx()
+
+        val sidePlaceable = subcompose(InstallReadingSlot.DETAIL_SIDE) {
+            InstallReadingDetail(amount = amount, note = note, alignEnd = true, singleLine = true)
+        }.first().measure(Constraints())
+
+        if (percentPlaceable.width + horizontalGap + sidePlaceable.width <= maxWidth) {
+            val height = maxOf(percentPlaceable.height, sideTopOffset + sidePlaceable.height)
+            layout(maxWidth, height) {
+                percentPlaceable.placeRelative(0, 0)
+                sidePlaceable.placeRelative(maxWidth - sidePlaceable.width, sideTopOffset)
+            }
+        } else {
+            val detailPlaceable = subcompose(InstallReadingSlot.DETAIL_BELOW) {
+                InstallReadingDetail(amount = amount, note = note, alignEnd = false, singleLine = false)
+            }.first().measure(loose)
+            val height = percentPlaceable.height + stackedGap + detailPlaceable.height
+            layout(maxWidth, height) {
+                percentPlaceable.placeRelative(0, 0)
+                detailPlaceable.placeRelative(0, percentPlaceable.height + stackedGap)
+            }
+        }
+    }
+}
+
+@Composable
+private fun InstallReadingDetail(
+    amount: String?,
+    note: String?,
+    alignEnd: Boolean,
+    singleLine: Boolean,
+) {
+    val tone = LocalVesselTone.current
+    val alignment = if (alignEnd) Alignment.End else Alignment.Start
+    val textAlign = if (alignEnd) TextAlign.End else TextAlign.Start
+    Column(horizontalAlignment = alignment) {
+        if (amount != null) {
             Text(
-                "$percent",
-                style = UpdaterType.percent,
+                amount,
+                style = UpdaterType.amount,
                 color = tone.text,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.alignByBaseline(),
-            )
-            Text(
-                PERCENT_SIGN,
-                style = UpdaterType.percentUnit,
-                color = tone.muted,
-                modifier = Modifier.padding(start = 6.dp).alignByBaseline(),
+                textAlign = textAlign,
+                maxLines = if (singleLine) 1 else 2,
+                softWrap = !singleLine,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        Column(Modifier.weight(1f).padding(top = 14.dp, start = 12.dp), horizontalAlignment = Alignment.End) {
-            if (amount != null) {
-                Text(
-                    amount,
-                    style = UpdaterType.amount,
-                    color = tone.text,
-                    textAlign = TextAlign.End,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (note != null) {
-                Text(
-                    note,
-                    style = UpdaterType.amountSub,
-                    color = tone.muted,
-                    textAlign = TextAlign.End,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        if (note != null) {
+            Text(
+                note,
+                style = UpdaterType.amountSub,
+                color = tone.muted,
+                textAlign = textAlign,
+                maxLines = if (singleLine) 1 else 2,
+                softWrap = !singleLine,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
